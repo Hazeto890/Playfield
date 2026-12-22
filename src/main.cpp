@@ -12,7 +12,7 @@
 using std::wstring;
 
 // name, exe or URL, arguments, work dir, cover, background, info
-struct Game { wstring f[7]; };
+struct Game { wstring f[9]; };
 static std::vector<Game> games;
 static int sel;
 static HWND win;
@@ -23,6 +23,11 @@ static IWICImagingFactory* wic;
 static ID2D1HwndRenderTarget* rt;
 static ID2D1Bitmap* bg;
 static int bgFor = -1;
+enum State { BROWSE, DETAILS, MENU, LAUNCHING, PLAYING };
+static State state = BROWSE;
+static float cam, selX, fade = 1, page = 1;
+static ULONGLONG moved, launched, seen;
+static int item;
 static std::map<int, ID2D1Bitmap*> covers;   // only what is on screen
 
 template <class T> static void drop(T*& p) { if (p) p->Release(); p = nullptr; }
@@ -46,7 +51,7 @@ static void loadLibrary() {
         if (c == 0xFEFF || c == L'\r') continue;
         if (c == L'\t') col++;
         else if (c == L'\n') { if (!g.f[0].empty()) games.push_back(g); g = Game(); col = 0; }
-        else if (col < 7) g.f[col] += c;
+        else if (col < 9) g.f[col] += c;
     }
     if (!g.f[0].empty()) games.push_back(g);
 }
@@ -73,86 +78,172 @@ static void text(const wstring& s, float size, bool bold, UINT32 rgb, D2D1_RECT_
     if (f && b) rt->DrawTextW(s.c_str(), (UINT32)s.size(), f, r, b, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     drop(f); drop(b);
 }
+static int shownCount(float W) { return (int)((W - 80) / 216) + 1; }
+static float camTarget(float W) {
+    int n = shownCount(W);
+    return (float)std::max(0, std::min(sel - n / 2, (int)games.size() - n + 1));
+}
+static void redraw() { InvalidateRect(win, 0, FALSE); }
 static void paint() {
     RECT rc; GetClientRect(win, &rc);
-    if (!rt) d2d->CreateHwndRenderTarget(D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    // Software target: artwork stays in system memory, not in VRAM.
+    if (!rt) d2d->CreateHwndRenderTarget(D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
         D2D1::PixelFormat(), 96, 96), D2D1::HwndRenderTargetProperties(win, D2D1::SizeU(rc.right, rc.bottom)), &rt);
     if (!rt) return;
     float k = rc.bottom / 1080.f, W = rc.right / k;
+    ID2D1SolidColorBrush* b = 0;
     rt->BeginDraw();
     rt->SetTransform(D2D1::Matrix3x2F::Scale(k, k));
     rt->Clear(D2D1::ColorF(0x141414));
+    rt->CreateSolidColorBrush(D2D1::ColorF(0, .5f), &b);
+    auto box = [&](D2D1_RECT_F r, UINT32 rgb, float a) { b->SetColor(D2D1::ColorF(rgb, a)); rt->FillRectangle(r, b); };
+    SYSTEMTIME t; GetLocalTime(&t); wchar_t clock[8]; wsprintfW(clock, L"%02d:%02d", t.wHour, t.wMinute);
     if (games.empty()) text(L"No library.tsv found. Run export.ps1 in Playnite.", 32, false, 0xf5f5f5, {80, 80, W, 200});
     else {
         const Game& g = games[sel];
-        if (bgFor != sel) { drop(bg); bg = load(g.f[5], rc.right, rc.bottom); bgFor = sel; }
-        if (bg) rt->DrawBitmap(bg, D2D1::RectF(0, 0, W, 1080));
-        ID2D1SolidColorBrush* b = 0;
-        rt->CreateSolidColorBrush(D2D1::ColorF(0, .55f), &b);
-        rt->FillRectangle({0, 560, W, 1080}, b);
-        text(g.f[0], 56, true, 0xf5f5f5, {80, 600, W - 80, 680});
-        text(g.f[6], 22, false, 0xdbbda1, {80, 682, W - 80, 720});
-        const float cw = 200, ch = 280, step = 216;
-        int shown = (int)((W - 80) / step) + 1;
-        int first = std::max(0, std::min(sel - shown / 2, (int)games.size() - shown + 1));
-        for (auto i = covers.begin(); i != covers.end();)
-            if (i->first < first || i->first >= first + shown) { drop(i->second); i = covers.erase(i); }
-            else ++i;
-        for (int i = first; i < first + shown && i < (int)games.size(); i++) {
-            float x = 80 + (i - first) * step;
-            D2D1_RECT_F r = {x, 740, x + cw, 740 + ch};
-            if (!covers.count(i)) covers[i] = load(games[i].f[4], (UINT)(cw * k), (UINT)(ch * k));
-            if (covers[i]) rt->DrawBitmap(covers[i], r);
-            else text(games[i].f[0], 22, true, 0xf5f5f5, r);
-            if (i == sel) { b->SetColor(D2D1::ColorF(0xdbbda1)); rt->DrawRectangle({x - 5, 735, x + cw + 5, 745 + ch}, b, 4); }
+        if (bg) rt->DrawBitmap(bg, D2D1::RectF(0, 0, W, 1080), fade);
+        float slide = (1 - page) * 40;
+        if (state == LAUNCHING || state == PLAYING) {
+            box({0, 0, W, 1080}, 0, .7f);
+            text(g.f[0], 56, true, 0xf5f5f5, {80, 880, W - 80, 960});
+            int dots = (int)(GetTickCount64() / 400 % 4);
+            text(L"Launching" + wstring(dots, L'.'), 24, false, 0xdbbda1, {80, 960, W, 1000});
+            text(L"B  Back", 18, false, 0xf5f5f5, {80, 1030, W, 1070});
+        } else if (state == DETAILS) {
+            box({0, 0, W, 1080}, 0, .65f * page);
+            text(g.f[0], 56, true, 0xf5f5f5, {80, 140 + slide, W - 80, 220 + slide});
+            text(g.f[6], 22, false, 0xdbbda1, {80, 230 + slide, W - 80, 265 + slide});
+            text(g.f[8], 22, false, 0xdbbda1, {80, 268 + slide, W - 80, 300 + slide});
+            text(g.f[7], 24, false, 0xf5f5f5, {80, 330 + slide, std::min(W - 80, 1080.f), 850});
+            box({80, 900, 320, 970}, 0xdbbda1, page);
+            text(L"A   Play", 30, true, 0x141414, {140, 915, 320, 960});
+            text(L"B  Back", 18, false, 0xf5f5f5, {80, 1030, W, 1070});
+        } else {
+            box({0, 560, W, 1080}, 0, .55f);
+            const float cw = 200, ch = 280, y = 640;
+            int n = (int)games.size(), first = std::max(0, (int)cam - 1);
+            int last = std::min(n, first + shownCount(W) + 2);
+            for (auto i = covers.begin(); i != covers.end();)      // keep a small margin cached
+                if (i->first < first - 12 || i->first > last + 12) { drop(i->second); i = covers.erase(i); }
+                else ++i;
+            for (int i = first; i < last; i++) {
+                float x = 80 + (i - cam) * 216;
+                if (!covers.count(i)) covers[i] = load(games[i].f[4], (UINT)(cw * k), (UINT)(ch * k));
+                if (covers[i]) rt->DrawBitmap(covers[i], D2D1::RectF(x, y, x + cw, y + ch));
+                else text(games[i].f[0], 22, true, 0xf5f5f5, {x, y, x + cw, y + ch});
+            }
+            float x = 80 + selX * 216;
+            b->SetColor(D2D1::ColorF(0xdbbda1));
+            rt->DrawRectangle({x - 5, y - 5, x + cw + 5, y + ch + 5}, b, 4);
+            text(g.f[0], 20, true, 0xf5f5f5, {x - 5, y + ch + 16, x + 420, y + ch + 46});
+            text(L"A  Play     Y  Details     LB / RB  Jump     Start  Menu", 18, false, 0xf5f5f5, {80, 1030, W, 1070});
         }
-        drop(b);
-        text(L"A  Play      B  Minimize      LB / RB  Page", 18, false, 0xf5f5f5, {80, 1040, W, 1075});
     }
+    if (state == MENU) {
+        box({0, 0, W, 1080}, 0, .7f * page);
+        const wchar_t* names[] = {L"Resume", L"Minimize", L"Exit launcher"};
+        for (int i = 0; i < 3; i++) {
+            float y = 420 + i * 80.f + (1 - page) * 40;
+            if (i == item) box({W / 2 - 220, y, W / 2 + 220, y + 66}, 0xdbbda1, page);
+            text(names[i], 30, true, i == item ? 0x141414 : 0xf5f5f5, {W / 2 - 190, y + 12, W / 2 + 220, y + 66});
+        }
+    }
+    if (state != LAUNCHING) text(clock, 30, true, 0xf5f5f5, {W - 150, 36, W, 90});
+    drop(b);
     if (rt->EndDraw() == (HRESULT)D2DERR_RECREATE_TARGET) freeArt();
 }
+static void go(State s) { state = s; page = 0; item = 0; redraw(); }
 static void move(int d) {
     if (games.empty()) return;
+    if (state == MENU) { item = (item + (d > 0 ? 1 : 2)) % 3; redraw(); return; }
+    if (state != BROWSE) return;
     sel = std::max(0, std::min((int)games.size() - 1, sel + d));
-    InvalidateRect(win, 0, FALSE);
+    moved = GetTickCount64();
+    redraw();
 }
-static void show() { ShowWindow(win, SW_RESTORE); SetForegroundWindow(win); }
+static void show() { go(BROWSE); moved = 0; ShowWindow(win, SW_RESTORE); SetForegroundWindow(win); }
 static void play() {
-    if (games.empty() || running) return;
     const Game& g = games[sel];
     SHELLEXECUTEINFOW s{sizeof s};
     s.fMask = SEE_MASK_NOCLOSEPROCESS;
     s.lpFile = g.f[1].c_str(); s.lpParameters = g.f[2].c_str();
     s.lpDirectory = g.f[3].empty() ? nullptr : g.f[3].c_str();
     s.nShow = SW_SHOWNORMAL;
-    if (!ShellExecuteExW(&s)) return;
+    if (running) { CloseHandle(running); running = 0; }
+    go(LAUNCHING);
+    launched = GetTickCount64(); seen = 0;
+    UpdateWindow(win);
+    if (!ShellExecuteExW(&s)) { MessageBeep(MB_ICONWARNING); go(BROWSE); return; }
     running = s.hProcess;
-    ShowWindow(win, SW_MINIMIZE);
-    freeArt();                                   // nothing kept while you play
-    SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+}
+static void confirm() {
+    if (games.empty()) return;
+    if (state == BROWSE || state == DETAILS) play();
+    else if (state == MENU) {
+        if (item == 2) DestroyWindow(win);
+        else { bool mini = item == 1; go(BROWSE); if (mini) ShowWindow(win, SW_MINIMIZE); }
+    }
+}
+static void back() { if (state != BROWSE) go(BROWSE); }
+// The launching screen stays until another window fills the screen.
+static void watchLaunch() {
+    ULONGLONG now = GetTickCount64();
+    HWND f = GetForegroundWindow();
+    RECT r{};
+    bool other = f && f != win && GetWindowRect(f, &r);
+    if (other && !seen) seen = now;
+    if (!other) seen = 0;
+    bool big = other && r.right - r.left >= GetSystemMetrics(SM_CXSCREEN) * 8 / 10
+                     && r.bottom - r.top >= GetSystemMetrics(SM_CYSCREEN) * 8 / 10;
+    if ((big && now - seen > 1000) || (other && now - seen > 8000)) {
+        state = PLAYING; ShowWindow(win, SW_MINIMIZE); freeArt();
+        SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+    } else if (now - launched > 90000) go(BROWSE);
 }
 static void poll() {
-    if (running) {
-        if (WaitForSingleObject(running, 0) == WAIT_OBJECT_0) { CloseHandle(running); running = 0; show(); }
-        return;
+    if (running && WaitForSingleObject(running, 0) == WAIT_OBJECT_0) {
+        CloseHandle(running); running = 0;
+        // A starter that exits at once is not the game closing.
+        if (state == PLAYING) show();
     }
+    if (state == LAUNCHING) { watchLaunch(); redraw(); }
+    if (state == PLAYING || IsIconic(win)) return;
+    if (!games.empty()) {
+        if (bgFor != sel && GetTickCount64() - moved > 180) {   // only once scrolling rests
+            drop(bg); RECT rc; GetClientRect(win, &rc);
+            if (rt) { bg = load(games[sel].f[5], rc.right, rc.bottom); bgFor = sel; fade = 0; redraw(); }
+        }
+        RECT rc; GetClientRect(win, &rc);
+        float W = rc.right * 1080.f / rc.bottom, c = camTarget(W), x = sel - c;
+        if (std::abs(c - cam) + std::abs(x - selX) > .002f || fade < 1 || page < 1) {
+            cam += (c - cam) * .3f; selX += (x - selX) * .35f;
+            fade = std::min(1.f, fade + .12f); page = std::min(1.f, page + .14f);
+            redraw();
+        }
+    }
+    static WORD minute; SYSTEMTIME t; GetLocalTime(&t);
+    if (t.wMinute != minute) { minute = t.wMinute; redraw(); }
     static WORD last; static int repeat;
     if (GetForegroundWindow() != win) return;
     XINPUT_STATE s{};
     if (XInputGetState(0, &s)) return;
     WORD b = s.Gamepad.wButtons;
-    if (s.Gamepad.sThumbLX < -20000) b |= XINPUT_GAMEPAD_DPAD_LEFT;
-    if (s.Gamepad.sThumbLX > 20000) b |= XINPUT_GAMEPAD_DPAD_RIGHT;
+    if (s.Gamepad.sThumbLX < -20000 || s.Gamepad.sThumbLY > 20000) b |= XINPUT_GAMEPAD_DPAD_LEFT;
+    if (s.Gamepad.sThumbLX > 20000 || s.Gamepad.sThumbLY < -20000) b |= XINPUT_GAMEPAD_DPAD_RIGHT;
     WORD down = b & ~last;
     repeat = b == last ? repeat + 1 : 0;
-    if (repeat > 12 && repeat % 3 == 0) down = b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT);
+    if (repeat > 14 && repeat % (repeat > 60 ? 2 : 5) == 0)      // faster the longer it is held
+        down = b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT);
     last = b;
-    if (down & XINPUT_GAMEPAD_DPAD_LEFT) move(-1);
-    if (down & XINPUT_GAMEPAD_DPAD_RIGHT) move(1);
+    if (state == LAUNCHING) { if (down & XINPUT_GAMEPAD_B) go(BROWSE); return; }
+    if (down & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_UP)) move(-1);
+    if (down & (XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_DPAD_DOWN)) move(1);
     if (down & XINPUT_GAMEPAD_LEFT_SHOULDER) move(-7);
     if (down & XINPUT_GAMEPAD_RIGHT_SHOULDER) move(7);
-    if (down & XINPUT_GAMEPAD_A) play();
-    if (down & XINPUT_GAMEPAD_B) ShowWindow(win, SW_MINIMIZE);
+    if (down & XINPUT_GAMEPAD_A) confirm();
+    if (down & XINPUT_GAMEPAD_B) back();
+    if ((down & XINPUT_GAMEPAD_Y) && state == BROWSE && !games.empty()) go(DETAILS);
+    if (down & XINPUT_GAMEPAD_START) go(state == MENU ? BROWSE : MENU);
 }
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
@@ -161,8 +252,12 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     case WM_APP: show(); return 0;
     case WM_SIZE: freeArt(); return 0;
     case WM_KEYDOWN:
-        if (wp == VK_LEFT) move(-1); else if (wp == VK_RIGHT) move(1);
-        else if (wp == VK_RETURN) play(); else if (wp == VK_ESCAPE) DestroyWindow(w);
+        if (wp == VK_LEFT || wp == VK_UP) move(-1);
+        else if (wp == VK_RIGHT || wp == VK_DOWN) move(1);
+        else if (wp == VK_RETURN) confirm();
+        else if (wp == VK_BACK) back();
+        else if (wp == 'D' && state == BROWSE && !games.empty()) go(DETAILS);
+        else if (wp == VK_ESCAPE) go(state == BROWSE ? MENU : BROWSE);
         return 0;
     case WM_DESTROY: freeArt(); PostQuitMessage(0); return 0;
     }
@@ -181,7 +276,7 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int) {
     RegisterClassW(&wc);
     win = CreateWindowExW(0, L"MdbLauncher", L"Launcher", WS_POPUP | WS_VISIBLE, 0, 0,
         GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), 0, 0, h, 0);
-    SetTimer(win, 1, 33, 0);
+    SetTimer(win, 1, 15, 0);
     MSG msg;
     while (GetMessageW(&msg, 0, 0, 0)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     return 0;
