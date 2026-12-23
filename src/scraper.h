@@ -52,6 +52,29 @@ static bool save(const wstring& url, const wstring& file) {
     if (h == INVALID_HANDLE_VALUE) return false;
     DWORD n; WriteFile(h, t.data(), (DWORD)t.size(), &n, 0); CloseHandle(h); return true;
 }
+// Resizes a stored image to its target width with WIC's high-quality filter.
+static void shrinkImage(const wstring& path, int col) {
+    UINT limit = col == 4 ? maxCover : col == 19 ? maxWide : col == 5 ? maxBg : col == 20 ? maxLogo : maxIcon;
+    CoInitializeEx(0, COINIT_MULTITHREADED);
+    IWICImagingFactory* fac = 0; IWICBitmapDecoder* d = 0; IWICBitmapFrameDecode* f = 0; IWICBitmapScaler* sc = 0;
+    IWICStream* st = 0; IWICBitmapEncoder* e = 0; IWICBitmapFrameEncode* out = 0;
+    wstring low = path, temp = path + L".tmp"; CharLowerW(&low[0]);
+    bool jpg = low.find(L".jpg") != wstring::npos || low.find(L".jpeg") != wstring::npos, png = low.find(L".png") != wstring::npos, ok = false;
+    UINT w = 0, hh = 0;
+    if ((jpg || png) && SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory, (void**)&fac)) &&
+        SUCCEEDED(fac->CreateDecoderFromFilename(path.c_str(), 0, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &d)) && SUCCEEDED(d->GetFrame(0, &f)) &&
+        SUCCEEDED(f->GetSize(&w, &hh)) && w > limit) {
+        hh = std::max(1u, (UINT)((ULONGLONG)hh * limit / w));
+        ok = SUCCEEDED(fac->CreateBitmapScaler(&sc)) && SUCCEEDED(sc->Initialize(f, limit, hh, WICBitmapInterpolationModeFant)) &&
+             SUCCEEDED(fac->CreateStream(&st)) && SUCCEEDED(st->InitializeFromFilename(temp.c_str(), GENERIC_WRITE)) &&
+             SUCCEEDED(fac->CreateEncoder(jpg ? GUID_ContainerFormatJpeg : GUID_ContainerFormatPng, 0, &e)) &&
+             SUCCEEDED(e->Initialize(st, WICBitmapEncoderNoCache)) && SUCCEEDED(e->CreateNewFrame(&out, 0)) && SUCCEEDED(out->Initialize(0)) &&
+             SUCCEEDED(out->WriteSource(sc, 0)) && SUCCEEDED(out->Commit()) && SUCCEEDED(e->Commit());
+    }
+    drop(out); drop(e); drop(st); drop(sc); drop(f); drop(d); drop(fac);
+    if (ok) MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING); else DeleteFileW(temp.c_str());
+    CoUninitialize();
+}
 struct Art { wstring url, thumb, size, file; bool wide; };
 static std::vector<std::pair<wstring, wstring>> hits;   // SteamGridDB id, name
 static std::vector<Art> arts;
@@ -149,10 +172,10 @@ static void applyDetails() {
     wstring id = hits[hit].first; int game = sel;
     net([=] { auto v = detailsOf(id); return [=] { setFields(game, v); status = v[0].second.empty() ? L"No details returned" : L"Details applied"; }; });
 }
-static void autoDownload() {
-    mediaDir(sel);
-    wstring name = keyword, rel = L"art\\" + folderName(sel) + L"\\", root = data(), auth = L"Authorization: Bearer " + sgdbKey(); int game = sel;
-    net([=] {
+static void autoDownload(int game, wstring name) {
+    mediaDir(game); autoBusy = true; status = L"Downloading...";
+    wstring rel = L"art\\" + folderName(game) + L"\\", root = data(), auth = L"Authorization: Bearer " + sgdbKey();
+    std::thread([=, to = win] {
         std::vector<std::pair<int, wstring>> v;
         wstring sid = steamId(name); if (!sid.empty()) v = detailsOf(sid);
         J r = getJson(L"https://www.steamgriddb.com/api/v2/search/autocomplete/" + urlText(name), auth);
@@ -162,14 +185,15 @@ static void autoDownload() {
                 for (auto& a : sgdbArt(sec, id, auth)) if (wide < 0 || a.wide == (wide == 1)) {
                     size_t dot = a.url.find_last_of(L'.');
                     wstring file = rel + stamp + L"_" + std::to_wstring(col) + (dot == wstring::npos ? L"" : a.url.substr(dot));
-                    if (save(a.url, root + file)) v.push_back({col, file});
+                    if (save(a.url, root + file)) { shrinkImage(root + file, col); v.push_back({col, file}); }
                     return;
                 }
             };
             take(1, 0, 4); take(1, 1, 19); take(2, -1, 5); take(3, -1, 20); take(4, -1, 21);
         }
-        return [=] { setFields(game, v); freeArt(); status = v.empty() ? L"Nothing found" : L"Auto download finished"; };
-    });
+        auto* f = new std::function<void()>([=] { setFields(game, v); freeArt(); autoBusy = false; status = v.empty() ? L"Nothing found" : L"Auto download finished"; redraw(); });
+        if (!PostMessageW(to, WM_APP + 2, 0, (LPARAM)f)) delete f;
+    }).detach();
 }
 static void fetchWeather() {
     wchar_t city[64];
@@ -197,6 +221,7 @@ static void applyArt(const Art& a) {
     wstring url = a.url, file = data() + rel; int game = sel;
     net([=] {
         bool ok = save(url, file);
+        if (ok) shrinkImage(file, !wcscmp(key, L"cover") ? 4 : !wcscmp(key, L"coverwide") ? 19 : !wcscmp(key, L"background") ? 5 : !wcscmp(key, L"logo") ? 20 : 21);
         return [=] {
             status = ok ? L"Saved as " + wstring(key) : L"Download failed";
             if (ok) for (auto& f : fields) if (!wcscmp(f.key, key)) { games[game].f[f.col] = rel; put(game, f.key, rel); freeArt(); }
@@ -214,7 +239,7 @@ static void scrapeConfirm() {
     if (editing) scrapeCommit();
     else if (item < 2) { draft = item ? L"" : keyword; editing = true; redraw(); }
     else if (item == 2 && !section) applyDetails();
-    else if (item == 3) autoDownload();
+    else if (item == 3) autoDownload(sel, keyword);
     else if (item >= 5 && pageAt + item - 5 < (int)arts.size()) applyArt(arts[pageAt + item - 5]);
 }
 static void scrapeNav(int dx, int dy) {

@@ -14,6 +14,7 @@
 #include <thread>
 #include <functional>
 #include <winhttp.h>
+#include <shlobj.h>
 #include <vector>
 #include "buttons.h"
 using std::wstring;
@@ -33,6 +34,13 @@ static int bgFor = -1;
 enum State { BROWSE, DETAILS, MENU, LAUNCHING, PLAYING, SETTINGS, OPTIONS, EDIT, SCRAPE };
 static int bgMode = 1, bgHeight = 75, glow = 5, thick = 4, showLogo = 1;
 static ULONGLONG wideAt;
+static int tallAR = 1, wideAR, logoSize = 100, stab, popup = -1;
+static int maxCover = 600, maxWide = 920, maxBg = 1920, maxLogo = 800, maxIcon = 256;
+static const float tallRatio[] = {1.5f, 1.4f, 1.333f, 1.f}, wideRatio[] = {2.14f, 1.78f, 1.5f, 1.f};
+static const wchar_t* tallNames[] = {L"2:3", L"5:7", L"3:4", L"1:1"};
+static const wchar_t* wideNames[] = {L"92:43", L"16:9", L"3:2", L"1:1"};
+static const wchar_t* modeNames[] = {L"Stretch", L"Zoom to fit", L"Custom height"};
+static const wchar_t* onNames[] = {L"Off", L"On"};
 static wstring weather;
 static bool editing, skipChar;
 static wstring draft;
@@ -241,8 +249,24 @@ static wstring played(int i) {
         if (d >= size[u]) return r + L"  •  " + std::to_wstring(d / size[u]) + unit[u] + (d / size[u] > 1 ? L"s ago" : L" ago");
     return r + L"  •  Just now";
 }
+static wstring folderSetting();
+struct Opt { const wchar_t* label; const wchar_t* key; int* v; int lo, hi, step, tab; const wchar_t** names; };
+static const Opt opts[] = {
+    {L"Games folder (A to choose)",0,0,0,0,0,0,0}, {L"Hide mouse on controller",L"hidemouse",&hideMouse,0,1,1,0,onNames}, {L"Bottom gradient %",L"gradient",&shade,0,100,10,0,0},
+    {L"Covers per row",L"columns",&columns,5,10,1,1,0}, {L"Corner radius",L"corner",&corner,0,40,2,1,0}, {L"Vertical cover ratio",L"tallratio",&tallAR,0,3,1,1,tallNames},
+    {L"Horizontal cover",L"horizontal",&horizontal,0,1,1,1,onNames}, {L"Horizontal cover ratio",L"wideratio",&wideAR,0,3,1,1,wideNames}, {L"Selector on the left",L"leftlock",&leftLock,0,1,1,1,onNames},
+    {L"Loop game list",L"loop",&looping,0,1,1,1,onNames}, {L"Selector glow",L"glow",&glow,0,10,1,1,0}, {L"Selector thickness",L"thickness",&thick,1,10,1,1,0},
+    {L"Background fit",L"bgmode",&bgMode,0,2,1,2,modeNames}, {L"Background height %",L"bgheight",&bgHeight,40,100,5,2,0}, {L"Logo on main screen",L"logo",&showLogo,0,1,1,2,onNames}, {L"Logo size %",L"logosize",&logoSize,50,200,10,2,0},
+    {L"Vertical cover max width",L"maxcover",&maxCover,200,1200,100,3,0}, {L"Horizontal cover max width",L"maxwide",&maxWide,460,1840,115,3,0}, {L"Background max width",L"maxbg",&maxBg,1280,3840,320,3,0},
+    {L"Logo max width",L"maxlogo",&maxLogo,200,1600,100,3,0}, {L"Icon max width",L"maxicon",&maxIcon,64,512,64,3,0}};
+static const wchar_t* setTabs[] = {L"General", L"Covers", L"Background", L"Downloads"};
+static int optStart() { int i = 0; while (opts[i].tab < stab) i++; return i; }
+static int optCount() { int n = 0; for (auto& o : opts) n += o.tab == stab; return n; }
+static void scanFolder(), chooseFolder();
+static std::vector<int> queue;
+static bool autoBusy;
 static void drawScrape(float W, ID2D1SolidColorBrush* b);
-static void scrapeCommit(), scrapeConfirm(), scrapeNav(int, int), scrape(), fetchWeather(), autoDownload(), scrollArt(int);
+static void scrapeCommit(), scrapeConfirm(), scrapeNav(int, int), scrape(), fetchWeather(), autoDownload(int, wstring), scrollArt(int);
 static void paint(RECT dirty) {
     RECT rc; GetClientRect(win, &rc);
     // Software target: artwork stays in system memory, not in VRAM.
@@ -307,7 +331,7 @@ static void paint(RECT dirty) {
             text(L"Play", 30, true, 0x141414, {170, 915, 320, 960});
             hint(80, Btn::B, L"Back");
         } else {
-            const float step = (W - 144) / columns, cw = step - 16, ch = cw * 1.4f, y = 920 - ch;
+            const float step = (W - 144) / columns, cw = step - 16, ch = cw * tallRatio[tallAR], y = 920 - ch;
             ID2D1GradientStopCollection* st = 0; ID2D1LinearGradientBrush* gr = 0;
             D2D1_GRADIENT_STOP stops[2] = {{0, D2D1::ColorF(0, 0)}, {1, D2D1::ColorF(0, shade / 100.f)}};
             if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &st)) &&
@@ -317,7 +341,7 @@ static void paint(RECT dirty) {
             
             int n = (int)games.size(), first = (int)std::floor(cam) - 1, last = first + columns + 3;
             if (!looping) { first = std::max(0, first); last = std::min(n, last); }
-            const float wide = horizontal ? ch * 2.14f - cw : 0;
+            const float wide = horizontal ? ch * wideRatio[wideAR] - cw : 0;
             auto place = [&](int i) {
                 float d = i - selX, grow = std::max(0.f, 1 - std::abs(d));
                 float shift = std::max(0.f, std::min(1.f, d));
@@ -336,6 +360,10 @@ static void paint(RECT dirty) {
             };
             auto cover = [&](int i, D2D1_RECT_F r) {
                 int gi = looping ? wrap(i) : i;
+                for (int q = 1; q <= 3; q++) {          // soft shadow: three faint offsets
+                    b->SetColor(D2D1::ColorF(0, .13f));
+                    rt->FillRoundedRectangle({{r.left - q + 2, r.top + 6, r.right + q + 2, r.bottom + 4 + q * 3}, corner + q * 2.f, corner + q * 2.f}, b);
+                }
                 D2D1_ROUNDED_RECT rr = {r, (float)corner, (float)corner};
                 if (gi >= n) {                       // restart card: tiny image stretched = blur
                     if (!paintArt(800000, r, 1)) { b->SetColor(D2D1::ColorF(0x303040)); rt->FillRoundedRectangle(rr, b); }
@@ -349,10 +377,10 @@ static void paint(RECT dirty) {
             };
             for (int i = first; i < last; i++) cover(i, place(i));
             D2D1_RECT_F r = place(pos);
-            float rad = corner ? corner + 3.f : 0;
+            float rad = (float)corner;
             auto ring = [&](float out, float width, UINT32 c, float a) {
                 b->SetColor(D2D1::ColorF(c, a));
-                rt->DrawRoundedRectangle({{r.left - out, r.top - out, r.right + out, r.bottom + out}, rad + out, rad + out}, b, width);
+                rt->DrawRoundedRectangle({{r.left - out, r.top - out, r.right + out, r.bottom + out}, rad ? rad + out : 0, rad ? rad + out : 0}, b, width);
             };
             for (int i = 3; i >= 1 && glow; i--) ring(thick / 2.f + i * 3, 4, accent, glow * .025f * (4 - i));
             ring(thick / 2.f + 1, (float)thick, 0xffffff, 1);
@@ -360,8 +388,9 @@ static void paint(RECT dirty) {
             auto lg = covers.find(200000 + sel);
             if (showLogo && lg != covers.end() && lg->second) {
                 D2D1_SIZE_F z = lg->second->GetSize();
-                float hh = std::min(160.f, 460 * z.height / z.width), ww = hh * z.width / z.height;
-                rt->DrawBitmap(lg->second, D2D1::RectF(80, ly - hh, 80 + ww, ly), titleT);
+                float ls = logoSize / 100.f, hh = ls * std::min(160.f, 460 * z.height / z.width), ww = hh * z.width / z.height;
+                float in = 1 - (1 - titleT) * (1 - titleT), lx = 80 + (1 - in) * 70 * dir;
+                rt->DrawBitmap(lg->second, D2D1::RectF(lx, ly - hh, lx + ww, ly), in);
             } else text(g.f[0], 56, true, 0xf5f5f5, {80, ly - 76, W - 80, ly}, titleT);
             text(g.f[11], 22, true, accent, {80, ly + 10, W - 80, ly + 45}, titleT);
             float x = r.left + 12;
@@ -377,8 +406,8 @@ static void paint(RECT dirty) {
     }
     if (state == MENU) {
         box({0, 0, W, 1080}, 0, .7f * page);
-        const wchar_t* names[] = {L"Resume", L"Settings", L"Minimize", L"Exit launcher"};
-        for (int i = 0; i < 4; i++) {
+        const wchar_t* names[] = {L"Resume", L"Settings", L"Scan games folder", L"Minimize", L"Exit launcher"};
+        for (int i = 0; i < 5; i++) {
             float y = 380 + i * 80.f + (1 - page) * 40;
             if (i == item) box({W / 2 - 220, y, W / 2 + 220, y + 66}, accent, page);
             text(names[i], 30, true, i == item ? 0x141414 : 0xf5f5f5, {W / 2 - 190, y + 12, W / 2 + 220, y + 66});
@@ -459,6 +488,15 @@ static void paint(RECT dirty) {
             const wchar_t* from[] = {L"Cover", L"Logo", L"Background"};
             row(4, L"", wstring(L"Auto source:  < ") + from[_wtoi(get(sel, L"source", L"0").c_str()) % 3] + L" >", 854, 50);
         }
+        if (popup >= 0) {
+            const wchar_t* from[] = {L"Get from SteamGridDB", L"Search Google Images", L"Pick from file"};
+            box({0, 0, W, 1080}, 0, .7f);
+            for (int i = 0; i < 3; i++) {
+                float y = 420 + i * 80.f;
+                box({W / 2 - 240, y, W / 2 + 240, y + 66}, i == popup ? accent : 0x2b2b2b, 1);
+                text(from[i], 28, true, i == popup ? 0x141414 : 0xf5f5f5, {W / 2 - 210, y + 14, W / 2 + 240, y + 66});
+            }
+        }
         hint(80, Btn::B, editing || grab ? L"Done" : L"Back");
         hint(W - 660, Btn::A, editing ? L"Save" : L"Select");
         hint(300, Btn::X, L"Download");
@@ -466,19 +504,22 @@ static void paint(RECT dirty) {
     }
     if (state == SCRAPE) drawScrape(W, b);
     if (state == SETTINGS) {
-        box({0, 0, W, 1080}, 0, .8f * page);
-        text(L"Settings", 48, true, 0xf5f5f5, {W / 2 - 360, 60, W / 2 + 360, 130});
-        auto n = [](int v) { return std::to_wstring(v); };
-        auto on = [](int v) { return wstring(v ? L"On" : L"Off"); };
-        const wchar_t* modes[] = {L"Stretch", L"Zoom to fit", L"Custom height"};
-        wstring rows[] = {L"Covers per row:  " + n(columns), L"Bottom gradient:  " + n(shade) + L"%", L"Hide mouse on controller:  " + on(hideMouse),
-            L"Cover corner radius:  " + n(corner), L"Horizontal cover:  " + on(horizontal), L"Selector on the left:  " + on(leftLock), L"Loop game list:  " + on(looping),
-            L"Background:  " + wstring(modes[bgMode]), L"Background height:  " + n(bgHeight) + L"%", L"Selector glow:  " + n(glow),
-            L"Selector thickness:  " + n(thick), L"Logo on main screen:  " + on(showLogo)};
-        for (int i = 0; i < 12; i++) {
-            float y = 150 + i * 68.f;
-            if (i == item) box({W / 2 - 360, y, W / 2 + 360, y + 60}, accent, page);
-            text(L"<  " + rows[i] + L"  >", 26, true, i == item ? 0x141414 : 0xf5f5f5, {W / 2 - 330, y + 12, W / 2 + 360, y + 60});
+        box({0, 0, W, 1080}, 0x1c1c1c, .97f);
+        text(L"Settings", 36, true, 0xf5f5f5, {80, 30, W - 200, 90});
+        drawButton(rt, dw, Btn::LB, 80, 130);
+        for (int i = 0; i < 4; i++) {
+            float x = 140 + i * 200.f;
+            if (i == stab) box({x, 154, x + 170, 158}, accent, 1);
+            text(setTabs[i], 28, i == stab, i == stab ? accent : 0xbbbbbb, {x, 112, x + 190, 150});
+        }
+        drawButton(rt, dw, Btn::RB, 950, 130);
+        for (int i = 0; i < optCount(); i++) {
+            const Opt& o = opts[optStart() + i];
+            float y = 190 + i * 62.f;
+            wstring v = !o.v ? folderSetting() : o.names ? wstring(o.names[*o.v]) : std::to_wstring(*o.v);
+            text(o.label, 22, false, 0xbbbbbb, {80, y + 8, 480, y + 48});
+            box({500, y, W - 80, y + 50}, i == item ? accent : 0x2b2b2b, 1);
+            text(o.v ? L"<  " + v + L"  >" : v, 22, false, i == item ? 0x141414 : 0xf5f5f5, {516, y + 8, W - 96, y + 44});
         }
         hint(80, Btn::B, L"Back");
     }
@@ -495,7 +536,7 @@ static void onTop(bool top) { SetWindowPos(win, top ? HWND_TOPMOST : HWND_NOTOPM
 static void go(State s) { state = s; page = 0; item = 0; onTop(s == LAUNCHING); redraw(); }
 static void move(int d) {
     if (games.empty()) return;
-    if (state == MENU || state == OPTIONS) { int c = 4; item = (item + (d > 0 ? 1 : c - 1)) % c; redraw(); return; }
+    if (state == MENU || state == OPTIONS) { int c = state == OPTIONS ? 4 : 5; item = (item + (d > 0 ? 1 : c - 1)) % c; redraw(); return; }
     if (state != BROWSE) return;
     int next = sel;
     if (!looping) pos = next = std::max(0, std::min((int)games.size() - 1, sel + d));
@@ -510,18 +551,16 @@ static void move(int d) {
     redraw();
 }
 static wstring ini() { return data() + L"settings.ini"; }
-static int* values[] = {&columns, &shade, &hideMouse, &corner, &horizontal, &leftLock, &looping, &bgMode, &bgHeight, &glow, &thick, &showLogo};
-static const wchar_t* keys[] = {L"columns", L"gradient", L"hidemouse", L"corner", L"horizontal", L"leftlock", L"loop", L"bgmode", L"bgheight", L"glow", L"thickness", L"logo", L"accent", L"saturation", L"lightness"};
-static const int low[] = {5,0,0,0,0,0,0,0,40,0,1,0}, high[] = {10,100,1,40,1,1,1,2,100,10,10,1}, stepBy[] = {1,10,1,2,1,1,1,1,5,1,1,1};
 static void loadSettings() {
-    for (int i = 0; i < 12; i++)
-        *values[i] = std::max(low[i], std::min(high[i], (int)GetPrivateProfileIntW(L"ui", keys[i], *values[i], ini().c_str())));
+    for (auto& o : opts) if (o.v) *o.v = std::max(o.lo, std::min(o.hi, (int)GetPrivateProfileIntW(L"ui", o.key, *o.v, ini().c_str())));
 }
 static void adjust(int d) {
-    *values[item] = std::max(low[item], std::min(high[item], *values[item] + d * stepBy[item]));
-    WritePrivateProfileStringW(L"ui", keys[item], std::to_wstring(*values[item]).c_str(), ini().c_str());
-    if (item == 0 || (item >= 4 && item <= 6)) freeArt();
-    if (item == 6) { pos = sel; selX = cam = (float)sel; }                    // covers are decoded at their drawn size
+    const Opt& o = opts[optStart() + item];
+    if (!o.v) return;
+    *o.v = std::max(o.lo, std::min(o.hi, *o.v + d * o.step));
+    WritePrivateProfileStringW(L"ui", o.key, std::to_wstring(*o.v).c_str(), ini().c_str());
+    freeArt();                                   // art is decoded at its drawn size
+    pos = sel; selX = cam = (float)sel;
     if (!games.empty()) accent = accentFor(sel);
     redraw();
 }
@@ -559,10 +598,63 @@ static void browseImage(const Field& f) {
     const wchar_t* ext = wcsrchr(file, L'.');
     wstring rel = L"art\\" + folderName(sel) + L"\\" + std::to_wstring(GetTickCount64()) + L"_" + f.key + (ext ? ext : L"");
     if (!CopyFileW(file, (data() + rel).c_str(), FALSE)) return;
+    shrinkImage(data() + rel, f.col);
     put(sel, f.key, rel); games[sel].f[f.col] = rel;
     freeArt(); redraw();                     // reload with the new image
 }
-static void setTab(int d) { if (state != EDIT || editing) return; tab = (tab + d + 4) % 4; item = 0; grab = false; if (tab == 3) readHsv(); redraw(); }
+static wstring folderSetting() {
+    wchar_t v[MAX_PATH]; GetPrivateProfileStringW(L"library", L"folder", L"", v, MAX_PATH, ini().c_str()); return v;
+}
+static void findExe(const wstring& dir, int depth, wstring& best, ULONGLONG& size) {
+    WIN32_FIND_DATAW f; HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &f);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        wstring n = f.cFileName, low = n; CharLowerW(&low[0]);
+        if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { if (depth && n[0] != L'.') findExe(dir + L"\\" + n, depth - 1, best, size); continue; }
+        if (low.size() < 4 || low.compare(low.size() - 4, 4, L".exe")) continue;
+        bool tool = false;
+        for (auto w : {L"unins", L"setup", L"redist", L"crash", L"vc_", L"dxweb", L"dotnet"}) tool |= low.find(w) != wstring::npos;
+        ULONGLONG sz = (ULONGLONG)f.nFileSizeHigh << 32 | f.nFileSizeLow;
+        if (!tool && sz > size) { size = sz; best = dir + L"\\" + n; }
+    } while (FindNextFileW(h, &f));
+    FindClose(h);
+}
+static void addFolder(const wstring& dir, int depth) {
+    wstring exe, prefix = dir + L"\\"; ULONGLONG size = 0;
+    for (auto& g : games) if (!_wcsnicmp(g.f[1].c_str(), prefix.c_str(), prefix.size())) return;
+    findExe(dir, depth, exe, size);
+    if (exe.empty()) return;
+    Game g; g.id = g.f[0] = dir.substr(dir.find_last_of(L'\\') + 1); g.f[1] = exe; g.f[3] = dir; g.f[10] = L"PC (Windows)";
+    games.push_back(g);
+    int i = (int)games.size() - 1;
+    for (const Field& f : fields) games[i].f[f.col] = get(i, f.key, games[i].f[f.col]);
+    if (games[i].f[7].empty() && games[i].f[4].empty()) queue.push_back(i);
+}
+static void scanFolder() {
+    wstring root = folderSetting();
+    if (root.empty()) return;
+    if (root.back() == L'\\') root.pop_back();
+    wstring own; ULONGLONG size = 0; findExe(root, 0, own, size);
+    if (!own.empty()) addFolder(root, 2);          // the folder itself is one game
+    else {
+        WIN32_FIND_DATAW f; HANDLE h = FindFirstFileW((root + L"\\*").c_str(), &f);
+        if (h == INVALID_HANDLE_VALUE) return;
+        do if ((f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && f.cFileName[0] != L'.') addFolder(root + L"\\" + f.cFileName, 2);
+        while (FindNextFileW(h, &f));
+        FindClose(h);
+    }
+    redraw();
+}
+static void chooseFolder() {
+    BROWSEINFOW b{}; b.hwndOwner = win; b.lpszTitle = L"Games folder"; b.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    hidden = false;
+    PIDLIST_ABSOLUTE p = SHBrowseForFolderW(&b);
+    wchar_t path[MAX_PATH];
+    if (p && SHGetPathFromIDListW(p, path)) { WritePrivateProfileStringW(L"library", L"folder", path, ini().c_str()); scanFolder(); }
+    CoTaskMemFree(p); redraw();
+}
+static void setTab(int d) { if (state == SETTINGS) { stab = (stab + d + 4) % 4; item = 0; redraw(); return; }
+    if (state != EDIT || editing || popup >= 0) return; tab = (tab + d + 4) % 4; item = 0; grab = false; if (tab == 3) readHsv(); redraw(); }
 static void nav(int dx, int dy) {
     if (state == SCRAPE) { scrapeNav(dx, dy); return; }
     if (state == EDIT) {
@@ -574,11 +666,12 @@ static void nav(int dx, int dy) {
         } else if (tab == 3 && item == 4 && dx) {
             put(sel, L"source", std::to_wstring((_wtoi(get(sel, L"source", L"0").c_str()) + dx + 3) % 3));
             put(sel, L"accent", L"0"); accent = accentFor(sel); readHsv();
-        } else item = (item + (dy ? dy : dx) + tabSize()) % tabSize();
+        } else if (popup >= 0) popup = (popup + (dy ? dy : dx) + 3) % 3;
+        else item = (item + (tab == 2 ? dx + dy * 3 : dy ? dy : dx) + tabSize() * 3) % tabSize();
         redraw();
     }
     else if (state != SETTINGS) move(dx ? dx : dy);
-    else if (dy) { item = (item + dy + 12) % 12; redraw(); }
+    else if (dy) { item = (item + dy + optCount()) % optCount(); redraw(); }
     else adjust(dx);
 }
 static void show() { go(BROWSE); moved = 0; ShowWindow(win, SW_RESTORE); SetForegroundWindow(win); }
@@ -602,9 +695,11 @@ static void play() {
     UpdateWindow(win);
     if (!ShellExecuteExW(&s)) { MessageBeep(MB_ICONWARNING); go(BROWSE); return; }
     running = s.hProcess;
+    if (games[sel].f[7].empty() && games[sel].f[4].empty()) queue.push_back(sel);
     record(sel, 0); playing = sel; playStart = unixNow();
 }
 static void confirm() {
+    if (state == SETTINGS) { if (!opts[optStart() + item].v) chooseFolder(); return; }
     if (state == SCRAPE) { scrapeConfirm(); return; }
     if (games.empty()) return;
     if (state == BROWSE || state == DETAILS) play();
@@ -619,18 +714,26 @@ static void confirm() {
             else if (item == 3) { put(sel, L"accent", L"0"); accent = accentFor(sel); readHsv(); }
             redraw();
         } else if (tab == 2) {
-            if (item < 5) browseImage(fields[tabStart() + item]);
+            if (popup >= 0) {
+                int choice = popup; popup = -1;
+                const int sec[] = {2, 1, 1, 3, 4}, fil[] = {0, 1, 2, 0, 0};
+                if (choice == 0) { section = sec[item]; filter = fil[item]; scrape(); }
+                else if (choice == 1) ShellExecuteW(0, L"open", (L"https://www.google.com/search?tbm=isch&q=" + urlText(games[sel].f[0] + L" " + fields[tabStart() + item].label)).c_str(), 0, 0, SW_SHOWNORMAL);
+                else browseImage(fields[tabStart() + item]);
+                redraw();
+            }
+            else if (item < 5) { popup = 0; redraw(); }
             else ShellExecuteW(0, L"open", mediaDir(sel).c_str(), 0, 0, SW_SHOWNORMAL);
         }
         else { draft = games[sel].f[fields[tabStart() + item].col]; editing = true; redraw(); }
     }
     else if (state == MENU) {
-        if (item == 3) DestroyWindow(win);
+        if (item == 4) DestroyWindow(win);
         else if (item == 1) go(SETTINGS);
-        else { bool mini = item == 2; go(BROWSE); if (mini) ShowWindow(win, SW_MINIMIZE); }
+        else { int was = item; go(BROWSE); if (was == 2) scanFolder(); if (was == 3) ShowWindow(win, SW_MINIMIZE); }
     }
 }
-static void back() { if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
+static void back() { if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
 // The launching screen stays until another window fills the screen.
 static void watchLaunch() {
     ULONGLONG now = GetTickCount64();
@@ -661,6 +764,7 @@ static void poll() {
         // A starter that exits at once is not the game closing.
         if (state == PLAYING) { if (playing >= 0) record(playing, unixNow() - playStart); playing = -1; show(); }
     }
+    if (!queue.empty() && !autoBusy) { int q = queue.front(); queue.erase(queue.begin()); autoDownload(q, games[q].f[0]); }
     if (state == LAUNCHING) { watchLaunch(); redraw(); }
     if (state == PLAYING || IsIconic(win)) return;
     if (!games.empty()) {
@@ -693,7 +797,7 @@ static void poll() {
                 if (looping) i = wrap(i);
                 if (i >= 0 && i < (int)games.size() && !covers.count(i)) {
                     float cw = (W - 144) / columns - 16;
-                    request(i, games[i].f[4], (UINT)(cw * k), (UINT)(cw * 1.4f * k)); break;
+                    request(i, games[i].f[4], (UINT)(cw * k), 0); break;
                 }
             }
         }
@@ -712,13 +816,13 @@ static void poll() {
         float a = 1 - std::exp(-dt / 55.f);
         selX = std::abs(x - selX) > .003f ? selX + (x - selX) * a : x;
         cam = std::abs(c - cam) > .003f ? cam + (c - cam) * a : c;
-        titleT = std::min(1.f, titleT + dt / 180);
+        titleT = std::min(1.f, titleT + dt / 280);
         if (whole && now - fullAt >= 30) {
             float step = (float)std::min<ULONGLONG>(50, now - fullAt); fullAt = now;
             fade = std::min(1.f, fade + step / 450); page = std::min(1.f, page + step / 120);
             redraw();
         } else if (row && state == BROWSE) {
-            float top = 920 - ((W - 144) / columns - 16) * 1.4f - 30;
+            float top = 920 - ((W - 144) / columns - 16) * tallRatio[tallAR] - 30;
             RECT band{0, (LONG)(top * k), rc.right, (LONG)(1005 * k) + 1};
             InvalidateRect(win, &band, FALSE);
         }
@@ -824,6 +928,7 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int) {
     CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory, (void**)&wic);
     loadLibrary();
     applyEdits();
+    scanFolder();
     if (HMODULE xi = LoadLibraryW(L"xinput1_4.dll"))
         if (auto f = GetProcAddress(xi, (LPCSTR)100)) getPad = (PadFn)(void*)f;
     loadSettings();
