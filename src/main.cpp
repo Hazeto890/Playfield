@@ -12,6 +12,8 @@
 #include <map>
 #include <string>
 #include <thread>
+#include <functional>
+#include <winhttp.h>
 #include <vector>
 #include "buttons.h"
 using std::wstring;
@@ -28,7 +30,8 @@ static IWICImagingFactory* wic;
 static ID2D1HwndRenderTarget* rt;
 static ID2D1Bitmap* bg;
 static int bgFor = -1;
-enum State { BROWSE, DETAILS, MENU, LAUNCHING, PLAYING, SETTINGS, OPTIONS, EDIT };
+enum State { BROWSE, DETAILS, MENU, LAUNCHING, PLAYING, SETTINGS, OPTIONS, EDIT, SCRAPE };
+static int shrink = 1;
 static bool editing, skipChar;
 static wstring draft;
 struct Field { const wchar_t* label; const wchar_t* key; int col, tab; };
@@ -232,6 +235,8 @@ static wstring played(int i) {
         if (d >= size[u]) return r + L"  •  " + std::to_wstring(d / size[u]) + unit[u] + (d / size[u] > 1 ? L"s ago" : L" ago");
     return r + L"  •  Just now";
 }
+static void drawScrape(float W, ID2D1SolidColorBrush* b);
+static void scrapeCommit(), scrapeConfirm(), scrapeNav(int, int), scrape();
 static void paint(RECT dirty) {
     RECT rc; GetClientRect(win, &rc);
     // Software target: artwork stays in system memory, not in VRAM.
@@ -289,7 +294,9 @@ static void paint(RECT dirty) {
             const float wide = horizontal ? ch * 2.14f - cw : 0;
             auto place = [&](int i) {
                 float d = i - selX, grow = std::max(0.f, 1 - std::abs(d));
-                float x = std::floor((80 + (i - cam) * step + wide * std::max(0.f, std::min(1.f, d))) * k + .5f) / k;
+                float shift = std::max(0.f, std::min(1.f, d));
+                if (horizontal && !shrink) { if (i != pos) grow = 0; shift = i > pos ? 1.f : 0.f; }
+                float x = std::floor((80 + (i - cam) * step + wide * shift) * k + .5f) / k;
                 return D2D1::RectF(x, y, x + cw + wide * grow, y + ch);
             };
             auto paintArt = [&](int key, D2D1_RECT_F r, float alpha) {
@@ -416,6 +423,7 @@ static void paint(RECT dirty) {
         hint(W - 660, Btn::A, editing ? L"Save" : L"Select");
         if (tab == 2) text(L"A picks an image file", 20, false, 0xbbbbbb, {W - 440, 1031, W, 1062});
     }
+    if (state == SCRAPE) drawScrape(W, b);
     if (state == SETTINGS) {
         box({0, 0, W, 1080}, 0, .8f * page);
         text(L"Settings", 48, true, 0xf5f5f5, {W / 2 - 360, 260, W / 2 + 360, 330});
@@ -423,10 +431,11 @@ static void paint(RECT dirty) {
         wstring rows[] = {L"Covers per row:   < " + n(columns) + L" >", L"Bottom gradient:   < " + n(shade) + L"% >",
                           L"Hide mouse on controller:   < " + wstring(hideMouse ? L"On" : L"Off") + L" >",
                           L"Cover corner radius:   < " + n(corner) + L" >",
+                          L"Shrink animation (wide):   < " + wstring(shrink ? L"On" : L"Off") + L" >",
                           L"Horizontal cover:   < " + wstring(horizontal ? L"On" : L"Off") + L" >",
                           L"Keep selector on the left:   < " + wstring(leftLock ? L"On" : L"Off") + L" >",
                           L"Loop game list:   < " + wstring(looping ? L"On" : L"Off") + L" >"};
-        for (int i = 0; i < 7; i++) {
+        for (int i = 0; i < 8; i++) {
             float y = 340 + i * 74.f;
             if (i == item) box({W / 2 - 360, y, W / 2 + 360, y + 66}, accent, page);
             text(rows[i], 28, true, i == item ? 0x141414 : 0xf5f5f5, {W / 2 - 330, y + 14, W / 2 + 360, y + 66});
@@ -457,22 +466,23 @@ static void move(int d) {
     redraw();
 }
 static wstring ini() { return data() + L"settings.ini"; }
-static int* values[] = {&columns, &shade, &hideMouse, &corner, &horizontal, &leftLock, &looping};
-static const wchar_t* keys[] = {L"columns", L"gradient", L"hidemouse", L"corner", L"horizontal", L"leftlock", L"loop", L"accent", L"saturation", L"lightness"};
-static const int low[] = {5, 0, 0, 0, 0, 0, 0}, high[] = {10, 100, 1, 40, 1, 1, 1}, stepBy[] = {1, 10, 1, 2, 1, 1, 1};
+static int* values[] = {&columns, &shade, &hideMouse, &corner, &shrink, &horizontal, &leftLock, &looping};
+static const wchar_t* keys[] = {L"columns", L"gradient", L"hidemouse", L"corner", L"shrink", L"horizontal", L"leftlock", L"loop", L"accent", L"saturation", L"lightness"};
+static const int low[] = {5, 0, 0, 0, 0, 0, 0, 0}, high[] = {10, 100, 1, 40, 1, 1, 1, 1}, stepBy[] = {1, 10, 1, 2, 1, 1, 1, 1};
 static void loadSettings() {
-    for (int i = 0; i < 7; i++)
+    for (int i = 0; i < 8; i++)
         *values[i] = std::max(low[i], std::min(high[i], (int)GetPrivateProfileIntW(L"ui", keys[i], *values[i], ini().c_str())));
 }
 static void adjust(int d) {
     *values[item] = std::max(low[item], std::min(high[item], *values[item] + d * stepBy[item]));
     WritePrivateProfileStringW(L"ui", keys[item], std::to_wstring(*values[item]).c_str(), ini().c_str());
-    if (item == 0 || item >= 4) freeArt();
-    if (item == 6) { pos = sel; selX = cam = (float)sel; }                    // covers are decoded at their drawn size
+    if (item == 0 || item >= 5) freeArt();
+    if (item == 7) { pos = sel; selX = cam = (float)sel; }                    // covers are decoded at their drawn size
     if (!games.empty()) accent = accentFor(sel);
     redraw();
 }
 static void commit() {
+    if (state == SCRAPE) { scrapeCommit(); return; }
     if (tab == 3) {
         if (draft.size() == 7 && draft[0] == L'#') { put(sel, L"accent", draft); accent = accentFor(sel); readHsv(); }
     } else {
@@ -492,41 +502,7 @@ static wstring mediaDir(int i) {
     CreateDirectoryW(d.c_str(), 0);
     return d;
 }
-static void scrape() {
-    if (scraper) return;
-    mediaDir(sel);
-    wstring name = games[sel].f[0];
-    name.erase(std::remove(name.begin(), name.end(), L'"'), name.end());
-    wstring d = data(); d.pop_back();
-    wstring args = L"-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File \"" + here() + L"scrape.ps1\" -Name \"" + name +
-                   L"\" -Data \"" + d + L"\" -Dir \"" + folderName(sel) + L"\"";
-    SHELLEXECUTEINFOW e{sizeof e};
-    e.fMask = SEE_MASK_NOCLOSEPROCESS; e.lpFile = L"powershell.exe"; e.lpParameters = args.c_str(); e.nShow = SW_HIDE;
-    hidden = false;
-    if (ShellExecuteExW(&e)) { scraper = e.hProcess; scraping = sel; }
-}
-static void applyScrape() {
-    CloseHandle(scraper); scraper = 0;
-    wstring file = data() + L"scrape_result.tsv";
-    HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
-    if (h == INVALID_HANDLE_VALUE) return;
-    std::string t(GetFileSize(h, 0), 0); DWORD n = 0;
-    ReadFile(h, &t[0], (DWORD)t.size(), &n, 0); CloseHandle(h); DeleteFileW(file.c_str());
-    wstring w(MultiByteToWideChar(CP_UTF8, 0, t.data(), n, 0, 0), 0);
-    MultiByteToWideChar(CP_UTF8, 0, t.data(), n, &w[0], (int)w.size());
-    size_t at = 0, end;
-    while ((end = w.find(L'\n', at)) != wstring::npos) {
-        wstring line = w.substr(at, end - at); at = end + 1;
-        if (!line.empty() && line.back() == L'\r') line.pop_back();
-        if (!line.empty() && line[0] == 0xFEFF) line.erase(0, 1);
-        size_t cut = line.find(L'\t');
-        if (cut == wstring::npos) continue;
-        for (const Field& f : fields) if (line.substr(0, cut) == f.key) {
-            games[scraping].f[f.col] = line.substr(cut + 1); put(scraping, f.key, games[scraping].f[f.col]);
-        }
-    }
-    freeArt(); redraw();
-}
+#include "scraper.h"
 static void browseImage(const Field& f) {
     wchar_t file[MAX_PATH] = L"";
     OPENFILENAMEW o{sizeof o};
@@ -544,6 +520,7 @@ static void browseImage(const Field& f) {
 }
 static void setTab(int d) { if (state != EDIT || editing) return; tab = (tab + d + 4) % 4; item = 0; grab = false; if (tab == 3) readHsv(); redraw(); }
 static void nav(int dx, int dy) {
+    if (state == SCRAPE) { scrapeNav(dx, dy); return; }
     if (state == EDIT) {
         if (editing) return;
         if (grab) {
@@ -554,7 +531,7 @@ static void nav(int dx, int dy) {
         redraw();
     }
     else if (state != SETTINGS) move(dx ? dx : dy);
-    else if (dy) { item = (item + dy + 7) % 7; redraw(); }
+    else if (dy) { item = (item + dy + 8) % 8; redraw(); }
     else adjust(dx);
 }
 static void show() { go(BROWSE); moved = 0; ShowWindow(win, SW_RESTORE); SetForegroundWindow(win); }
@@ -581,6 +558,7 @@ static void play() {
     record(sel, 0); playing = sel; playStart = unixNow();
 }
 static void confirm() {
+    if (state == SCRAPE) { scrapeConfirm(); return; }
     if (games.empty()) return;
     if (state == BROWSE || state == DETAILS) play();
     else if (state == OPTIONS) {
@@ -605,7 +583,7 @@ static void confirm() {
         else { bool mini = item == 2; go(BROWSE); if (mini) ShowWindow(win, SW_MINIMIZE); }
     }
 }
-static void back() { if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
+static void back() { if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == EDIT || state == SCRAPE) { ++scrapeGen; go(OPTIONS); } else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
 // The launching screen stays until another window fills the screen.
 static void watchLaunch() {
     ULONGLONG now = GetTickCount64();
@@ -635,7 +613,6 @@ static void poll() {
         // A starter that exits at once is not the game closing.
         if (state == PLAYING) { if (playing >= 0) record(playing, unixNow() - playStart); playing = -1; show(); }
     }
-    if (scraper && WaitForSingleObject(scraper, 0) == WAIT_OBJECT_0) applyScrape();
     if (state == LAUNCHING) { watchLaunch(); redraw(); }
     if (state == PLAYING || IsIconic(win)) return;
     if (!games.empty()) {
@@ -646,6 +623,9 @@ static void poll() {
                 int key = (i + 3) * 100000 + sel; const wstring& p = games[sel].f[fields[tabStart() + i].col];
                 if (!covers.count(key) && !p.empty()) { request(key, p, 480, 0); break; }
             }
+        if (rt && !busy && state == SCRAPE)
+            for (int i = 0; i < 8 && pageAt + i < (int)arts.size(); i++)
+                if (!covers.count(900000 + i) && !arts[pageAt + i].file.empty()) { request(900000 + i, arts[pageAt + i].file, 420, 0); break; }
         if (rt && !busy) {
             if (bgFor != sel && GetTickCount64() - moved > 220) { bgFor = sel; request(-1 - sel, games[sel].f[5], rc.right, rc.bottom); }
             else if (!covers.count(100000 + sel) && GetTickCount64() - moved > 120) {
@@ -728,6 +708,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_PAINT: { RECT u{}; if (GetUpdateRect(w, &u, FALSE)) paint(u); ValidateRect(w, 0); return 0; }
     case WM_APP: show(); return 0;
+    case WM_APP + 2: { auto* f = (std::function<void()>*)lp; (*f)(); delete f; return 0; }
     case WM_APP + 1: arrived((Job*)lp); return 0;
     case WM_SIZE: freeArt(); return 0;
     case WM_SETCURSOR: if (hidden) { SetCursor(0); return TRUE; } break;
