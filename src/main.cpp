@@ -10,6 +10,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "buttons.h"
 using std::wstring;
 
 // name, exe or URL, arguments, work dir, cover, background, info
@@ -105,10 +106,20 @@ static void text(const wstring& s, float size, bool bold, UINT32 rgb, D2D1_RECT_
 }
 static int shownCount(float W) { return (int)((W - 80) / 216) + 1; }
 static float camTarget(float W) {
-    int n = shownCount(W);
-    return (float)std::max(0, std::min(sel - n / 2, (int)games.size() - n + 1));
+    static int first;
+    int n = shownCount(W), mid = n / 2;
+    if (sel - first > mid) first = sel - mid;
+    if (sel < first) first = sel;
+    first = std::max(0, std::min(first, (int)games.size() - n + 1));
+    return (float)first;
 }
 static void redraw() { InvalidateRect(win, 0, FALSE); }
+// Icon plus label; returns where the next hint starts.
+static float hint(float x, Btn id, const wchar_t* s) {
+    drawButton(rt, dw, id, x, 1045);
+    text(s, 20, false, 0xf5f5f5, {x + 50, 1031, x + 250, 1062});
+    return x + 80 + lstrlenW(s) * 11;
+}
 static void paint() {
     RECT rc; GetClientRect(win, &rc);
     // Software target: artwork stays in system memory, not in VRAM.
@@ -127,16 +138,16 @@ static void paint() {
     else {
         const Game& g = games[sel];
         float e = 1 - (1 - fade) * (1 - fade) * (1 - fade);
-        float dx = (float)(int)((1 - e) * 90 * dir * k) / k;     // whole pixels are cheaper
-        if (prevBg && fade < 1) rt->DrawBitmap(prevBg, D2D1::RectF(0, 0, W, 1080));
-        if (bg) rt->DrawBitmap(bg, D2D1::RectF(dx, 0, W + dx, 1080), e, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        float dx = (float)(int)((1 - e) * 48 * dir * k) / k;     // whole pixels are cheaper
+        if (prevBg && fade < 1) rt->DrawBitmap(prevBg, D2D1::RectF(-48, -27, W + 48, 1107));
+        if (bg) rt->DrawBitmap(bg, D2D1::RectF(dx - 48, -27, W + 48 + dx, 1107), e, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
         float slide = (1 - page) * 40;
         if (state == LAUNCHING || state == PLAYING) {
             box({0, 0, W, 1080}, 0, .7f);
             text(g.f[0], 56, true, 0xf5f5f5, {80, 880, W - 80, 960});
             int dots = (int)(GetTickCount64() / 400 % 4);
             text(L"Launching" + wstring(dots, L'.'), 24, false, 0xdbbda1, {80, 960, W, 1000});
-            text(L"B  Back", 18, false, 0xf5f5f5, {80, 1030, W, 1070});
+            hint(80, Btn::B, L"Back");
         } else if (state == DETAILS) {
             box({0, 0, W, 1080}, 0, .65f * page);
             text(g.f[0], 56, true, 0xf5f5f5, {80, 140 + slide, W - 80, 220 + slide});
@@ -144,8 +155,9 @@ static void paint() {
             text(g.f[8], 22, false, 0xdbbda1, {80, 268 + slide, W - 80, 300 + slide});
             text(g.f[7], 24, false, 0xf5f5f5, {80, 330 + slide, std::min(W - 80, 1080.f), 850});
             box({80, 900, 320, 970}, 0xdbbda1, page);
-            text(L"A   Play", 30, true, 0x141414, {140, 915, 320, 960});
-            text(L"B  Back", 18, false, 0xf5f5f5, {80, 1030, W, 1070});
+            drawButton(rt, dw, Btn::A, 110, 935);
+            text(L"Play", 30, true, 0x141414, {170, 915, 320, 960});
+            hint(80, Btn::B, L"Back");
         } else {
             ID2D1GradientStopCollection* st = 0; ID2D1LinearGradientBrush* gr = 0;
             D2D1_GRADIENT_STOP stops[2] = {{0, D2D1::ColorF(0, 0)}, {1, D2D1::ColorF(0, .92f)}};
@@ -154,7 +166,7 @@ static void paint() {
                 rt->FillRectangle({0, 440, W, 1080}, gr);
             drop(gr); drop(st);
             const float cw = 200, ch = 280, y = 640;
-            int n = (int)games.size(), first = (int)cam, last = std::min(n, first + shownCount(W));
+            int n = (int)games.size(), first = std::max(0, (int)cam - 1), last = std::min(n, first + shownCount(W) + 2);
             auto cover = [&](int i, D2D1_RECT_F r) {
                 if (covers.count(i) && covers[i]) rt->DrawBitmap(covers[i], r);
                 else { box(r, 0x262626, 1); text(games[i].f[0], 20, true, 0xf5f5f5, r); }
@@ -163,17 +175,17 @@ static void paint() {
                 float x = 80 + (i - cam) * 216;
                 if (i != sel) cover(i, {x, y, x + cw, y + ch});
             }
-            float x = 80 + selX * 216, g2 = 12 * pop;
+            float x = 80 + (selX - cam) * 216, g2 = 12 * pop;
             D2D1_RECT_F r = {x - g2, y - g2 * 1.4f, x + cw + g2, y + ch + g2 * 1.4f};
             cover(sel, r);
             b->SetColor(D2D1::ColorF(0xdbbda1));
             rt->DrawRectangle({r.left - 4, r.top - 4, r.right + 4, r.bottom + 4}, b, 4);
-            if (titleT < 1) {
-                float ox = 80 + (oldSel - cam) * 216;
-                text(games[oldSel].f[0], 20, true, 0xf5f5f5, {ox - 12, y + ch + 28, ox + 420, y + ch + 60}, std::max(0.f, 1 - titleT * 2));
-            }
-            text(g.f[0], 20, true, 0xf5f5f5, {x - 12, y + ch + 28, x + 420, y + ch + 60}, std::max(0.f, titleT * 2 - 1));
-            text(L"A  Play     Y  Details     LB / RB  Jump     Start  Menu", 18, false, 0xf5f5f5, {80, 1030, W, 1070});
+            text(g.f[0], 20, true, 0xf5f5f5, {x - 12, y + ch + 28, x + 420, y + ch + 60}, titleT);
+            float h = hint(80, Btn::A, L"Play");
+            h = hint(h, Btn::Y, L"Details");
+            drawButton(rt, dw, Btn::LB, h, 1045);
+            h = hint(h + 46, Btn::RB, L"Jump");
+            hint(h, Btn::Menu, L"Menu");
         }
     }
     if (state == MENU) {
@@ -253,10 +265,9 @@ static void poll() {
     if (state == PLAYING || IsIconic(win)) return;
     if (!games.empty()) {
         RECT rc; GetClientRect(win, &rc);
-        float k = rc.bottom / 1080.f, W = rc.right / k, c = camTarget(W), x = sel - c;
-        cam = c;                                  // the row jumps, only the selection glides
+        float k = rc.bottom / 1080.f, W = rc.right / k, c = camTarget(W), x = (float)sel;
         if (rt && !busy) {                        // one decode at a time
-            if (bgFor != sel && GetTickCount64() - moved > 220) { bgFor = sel; request(-1 - sel, games[sel].f[5], rc.right, rc.bottom); }
+            if (bgFor != sel && GetTickCount64() - moved > 220) { bgFor = sel; request(-1 - sel, games[sel].f[5], (UINT)((W + 96) * k), (UINT)(1134 * k)); }
             else for (int o = 0; o <= 24; o++) {  // visible first, then neighbours
                 int i = (int)c + (o < 12 ? o : o % 2 ? (o - 11) / 2 + 11 : -(o - 10) / 2);
                 if (i >= 0 && i < (int)games.size() && !covers.count(i)) {
@@ -267,8 +278,8 @@ static void poll() {
         for (auto i = covers.begin(); i != covers.end();)
             if (std::abs(i->first - sel) > 40) { drop(i->second); i = covers.erase(i); }
             else ++i;
-        if (std::abs(x - selX) > .002f || fade < 1 || page < 1 || titleT < 1 || pop < 1) {
-            selX += (x - selX) * .45f;
+        if (std::abs(c - cam) > .002f || std::abs(x - selX) > .002f || fade < 1 || page < 1 || titleT < 1 || pop < 1) {
+            selX += (x - selX) * .3f; cam += (c - cam) * .3f;
             fade = std::min(1.f, fade + .028f);   // about 0.6 s
             titleT = std::min(1.f, titleT + .07f);
             page = std::min(1.f, page + .14f); pop = std::min(1.f, pop + .18f);
