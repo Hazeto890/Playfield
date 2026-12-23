@@ -4,6 +4,8 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wincodec.h>
+#include <dwmapi.h>
+#include <cmath>
 #include <shellapi.h>
 #include <algorithm>
 #include <map>
@@ -33,7 +35,8 @@ static int item;
 static ID2D1Bitmap* prevBg;
 static int oldSel, dir = 1, gen;
 static float titleT = 1, pop = 1;
-static bool busy;
+static bool busy, animating;
+static ULONGLONG tick, fullAt;
 struct Job { int key, gen; UINT w, h; wstring path; std::vector<BYTE> px; };
 static std::map<int, ID2D1Bitmap*> covers;   // only what is on screen
 
@@ -120,15 +123,17 @@ static float hint(float x, Btn id, const wchar_t* s) {
     text(s, 20, false, 0xf5f5f5, {x + 50, 1031, x + 250, 1062});
     return x + 80 + lstrlenW(s) * 11;
 }
-static void paint() {
+static void paint(RECT dirty) {
     RECT rc; GetClientRect(win, &rc);
     // Software target: artwork stays in system memory, not in VRAM.
     if (!rt) d2d->CreateHwndRenderTarget(D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-        D2D1::PixelFormat(), 96, 96), D2D1::HwndRenderTargetProperties(win, D2D1::SizeU(rc.right, rc.bottom)), &rt);
+        D2D1::PixelFormat(), 96, 96), D2D1::HwndRenderTargetProperties(win, D2D1::SizeU(rc.right, rc.bottom), D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS), &rt);
     if (!rt) return;
     float k = rc.bottom / 1080.f, W = rc.right / k;
     ID2D1SolidColorBrush* b = 0;
     rt->BeginDraw();
+    rt->SetTransform(D2D1::Matrix3x2F::Identity());
+    rt->PushAxisAlignedClip(D2D1::RectF((float)dirty.left, (float)dirty.top, (float)dirty.right, (float)dirty.bottom), D2D1_ANTIALIAS_MODE_ALIASED);
     rt->SetTransform(D2D1::Matrix3x2F::Scale(k, k));
     rt->Clear(D2D1::ColorF(0x141414));
     rt->CreateSolidColorBrush(D2D1::ColorF(0, .5f), &b);
@@ -141,6 +146,17 @@ static void paint() {
         float dx = (float)(int)((1 - e) * 48 * dir * k) / k;     // whole pixels are cheaper
         if (prevBg && fade < 1) rt->DrawBitmap(prevBg, D2D1::RectF(-48, -27, W + 48, 1107));
         if (bg) rt->DrawBitmap(bg, D2D1::RectF(dx - 48, -27, W + 48 + dx, 1107), e, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        if (fade < 1) {
+            ID2D1GradientStopCollection* st = 0; ID2D1LinearGradientBrush* gr = 0;
+            D2D1_GRADIENT_STOP stops[2] = {{0, D2D1::ColorF(0, .85f)}, {1, D2D1::ColorF(0, 0)}};
+            float from = dir > 0 ? 0 : W, to = dir > 0 ? 260.f : W - 260;
+            if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &st)) &&
+                SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({from, 0}, {to, 0}), st, &gr))) {
+                gr->SetOpacity(std::sin(fade * 3.14159f));      // fades in, then out
+                rt->FillRectangle({std::min(from, to), 0, std::max(from, to), 1080}, gr);
+            }
+            drop(gr); drop(st);
+        }
         float slide = (1 - page) * 40;
         if (state == LAUNCHING || state == PLAYING) {
             box({0, 0, W, 1080}, 0, .7f);
@@ -171,15 +187,17 @@ static void paint() {
                 if (covers.count(i) && covers[i]) rt->DrawBitmap(covers[i], r);
                 else { box(r, 0x262626, 1); text(games[i].f[0], 20, true, 0xf5f5f5, r); }
             };
-            for (int i = first; i < last; i++) {
-                float x = 80 + (i - cam) * 216;
-                if (i != sel) cover(i, {x, y, x + cw, y + ch});
-            }
-            float x = 80 + (selX - cam) * 216, g2 = 12 * pop;
-            D2D1_RECT_F r = {x - g2, y - g2 * 1.4f, x + cw + g2, y + ch + g2 * 1.4f};
-            cover(sel, r);
+            auto place = [&](int i) {
+                float d = i - selX, grow = std::max(0.f, 1 - std::abs(d)) * 18;
+                float x = 80 + (i - cam) * 216 + std::max(-1.f, std::min(1.f, d)) * 18;
+                x = std::floor(x * k + .5f) / k;                 // whole pixels stay sharp
+                return D2D1::RectF(x - grow, y - grow * 1.4f, x + cw + grow, y + ch + grow * 1.4f);
+            };
+            for (int i = first; i < last; i++) cover(i, place(i));
+            D2D1_RECT_F r = place(sel);
             b->SetColor(D2D1::ColorF(0xdbbda1));
-            rt->DrawRectangle({r.left - 4, r.top - 4, r.right + 4, r.bottom + 4}, b, 4);
+            rt->DrawRectangle({r.left - 3, r.top - 3, r.right + 3, r.bottom + 3}, b, 4);
+            float x = r.left + 12;
             text(g.f[0], 20, true, 0xf5f5f5, {x - 12, y + ch + 28, x + 420, y + ch + 60}, titleT);
             float h = hint(80, Btn::A, L"Play");
             h = hint(h, Btn::Y, L"Details");
@@ -199,6 +217,7 @@ static void paint() {
     }
     if (state != LAUNCHING) text(clock, 30, true, 0xf5f5f5, {W - 150, 36, W, 90});
     drop(b);
+    rt->PopAxisAlignedClip();
     if (rt->EndDraw() == (HRESULT)D2DERR_RECREATE_TARGET) freeArt();
 }
 static void onTop(bool top) { SetWindowPos(win, top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
@@ -278,17 +297,27 @@ static void poll() {
         for (auto i = covers.begin(); i != covers.end();)
             if (std::abs(i->first - sel) > 40) { drop(i->second); i = covers.erase(i); }
             else ++i;
-        if (std::abs(c - cam) > .002f || std::abs(x - selX) > .002f || fade < 1 || page < 1 || titleT < 1 || pop < 1) {
-            selX += (x - selX) * .3f; cam += (c - cam) * .3f;
-            fade = std::min(1.f, fade + .028f);   // about 0.6 s
-            titleT = std::min(1.f, titleT + .07f);
-            page = std::min(1.f, page + .14f); pop = std::min(1.f, pop + .18f);
+        ULONGLONG now = GetTickCount64();
+        float dt = std::min(50.f, (float)(now - tick)); tick = now;
+        bool row = std::abs(c - cam) > .003f || std::abs(x - selX) > .003f || titleT < 1;
+        bool whole = fade < 1 || page < 1;
+        animating = row || whole;
+        float a = 1 - std::exp(-dt / 55.f);
+        selX = std::abs(x - selX) > .003f ? selX + (x - selX) * a : x;
+        cam = std::abs(c - cam) > .003f ? cam + (c - cam) * a : c;
+        titleT = std::min(1.f, titleT + dt / 180);
+        if (whole && now - fullAt >= 30) {
+            float step = (float)std::min<ULONGLONG>(50, now - fullAt); fullAt = now;
+            fade = std::min(1.f, fade + step / 450); page = std::min(1.f, page + step / 120);
             redraw();
+        } else if (row && state == BROWSE) {
+            RECT band{0, (LONG)(595 * k), rc.right, (LONG)(1005 * k) + 1};
+            InvalidateRect(win, &band, FALSE);
         }
     }
     static WORD minute; SYSTEMTIME t; GetLocalTime(&t);
     if (t.wMinute != minute) { minute = t.wMinute; redraw(); }
-    static WORD last; static int repeat;
+    static WORD last; static ULONGLONG since, next;
     if (GetForegroundWindow() != win) return;
     XINPUT_STATE s{};
     if (XInputGetState(0, &s)) return;
@@ -296,9 +325,12 @@ static void poll() {
     if (s.Gamepad.sThumbLX < -20000 || s.Gamepad.sThumbLY > 20000) b |= XINPUT_GAMEPAD_DPAD_LEFT;
     if (s.Gamepad.sThumbLX > 20000 || s.Gamepad.sThumbLY < -20000) b |= XINPUT_GAMEPAD_DPAD_RIGHT;
     WORD down = b & ~last;
-    repeat = b == last ? repeat + 1 : 0;
-    if (repeat > 14 && repeat % (repeat > 60 ? 2 : 5) == 0)      // faster the longer it is held
+    ULONGLONG t0 = GetTickCount64();
+    if (b != last) { since = t0; next = t0 + 380; }
+    else if (t0 >= next) {                                   // faster the longer it is held
         down = b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT);
+        next = t0 + (t0 - since > 1600 ? 60 : 130);
+    }
     last = b;
     if (state == LAUNCHING) { if (down & XINPUT_GAMEPAD_B) go(BROWSE); return; }
     if (down & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_UP)) move(-1);
@@ -312,8 +344,7 @@ static void poll() {
 }
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
-    case WM_PAINT: paint(); ValidateRect(w, 0); return 0;
-    case WM_TIMER: poll(); return 0;
+    case WM_PAINT: { RECT u{}; if (GetUpdateRect(w, &u, FALSE)) paint(u); ValidateRect(w, 0); return 0; }
     case WM_APP: show(); return 0;
     case WM_APP + 1: arrived((Job*)lp); return 0;
     case WM_SIZE: freeArt(); return 0;
@@ -342,8 +373,17 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int) {
     RegisterClassW(&wc);
     win = CreateWindowExW(0, L"MdbLauncher", L"Launcher", WS_POPUP | WS_VISIBLE, 0, 0,
         GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), 0, 0, h, 0);
-    SetTimer(win, 1, 15, 0);
     MSG msg;
-    while (GetMessageW(&msg, 0, 0, 0)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    for (;;) {
+        while (PeekMessageW(&msg, 0, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) return 0;
+            TranslateMessage(&msg); DispatchMessageW(&msg);
+        }
+        poll();
+        UpdateWindow(win);
+        // Animating: one step per screen refresh. Idle: sleep until input or 33 ms.
+        if (animating && !IsIconic(win) && state != PLAYING) { if (DwmFlush() != S_OK) Sleep(10); }
+        else { animating = false; MsgWaitForMultipleObjects(0, 0, FALSE, 33, QS_ALLINPUT); }
+    }
     return 0;
 }
