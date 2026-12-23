@@ -37,12 +37,16 @@ static const Field fields[] = {{L"Name",L"name",0,0},{L"Platform",L"platform",10
     {L"File or URL",L"path",1,1},{L"Arguments",L"args",2,1},{L"Folder",L"dir",3,1},{L"Emulator",L"emulator",18,1},{L"Install size",L"size",17,1},
     {L"Background / hero",L"background",5,2},{L"Cover vertical",L"cover",4,2},{L"Cover horizontal",L"coverwide",19,2},{L"Logo",L"logo",20,2},{L"Icon",L"icon",21,2}};
 static const int FIELDS = 19;
-static int tab, corner = 14;
+static int tab, corner = 14, horizontal = 1, leftLock, looping, pos;
+static HANDLE scraper;
+static int scraping;
+static int slots() { return (int)games.size() + (looping ? 1 : 0); }
+static int wrap(int i) { return (i % slots() + slots()) % slots(); }
 static bool grab;                            // controller is adjusting the colour box or hue
 static float hue, sv = 1, val = 1;
 static const wchar_t* tabNames[] = {L"General", L"Actions", L"Media", L"Colour"};
 static int tabStart() { int i = 0; while (i < FIELDS && fields[i].tab < tab) i++; return i; }
-static int tabSize() { if (tab == 3) return 4; int n = 0; for (auto& f : fields) n += f.tab == tab; return n; }
+static int tabSize() { if (tab == 3) return 4; int n = 0; for (auto& f : fields) n += f.tab == tab; return n + (tab == 2); }
 static UINT32 fromHsv(float h, float s_, float v) {
     auto c = [&](float n) { float k = std::fmod(n + h * 6, 6.f); return (UINT32)(255 * (v - v * s_ * std::max(0.f, std::min({k, 4 - k, 1.f}))) + .5f); };
     return c(5) << 16 | c(3) << 8 | c(1);
@@ -186,10 +190,11 @@ static void text(const wstring& s, float size, bool bold, UINT32 rgb, D2D1_RECT_
 static int shownCount(float) { return columns; }
 static float camTarget(float W) {
     static int first;
-    int n = columns - 2, mid = n / 2;
-    if (sel - first > mid) first = sel - mid;
-    if (sel < first) first = sel;
-    first = std::max(0, std::min(first, (int)games.size() - n));
+    if (leftLock) return (float)(first = pos);
+    int n = columns - (horizontal ? 2 : 0), mid = n / 2;
+    if (pos - first > mid) first = pos - mid;
+    if (pos < first) first = pos;
+    if (!looping) first = std::max(0, std::min(first, (int)games.size() - n));
     return (float)first;
 }
 static void redraw() { InvalidateRect(win, 0, FALSE); }
@@ -279,25 +284,39 @@ static void paint(RECT dirty) {
                 rt->FillRectangle({0, y - 200, W, 1080}, gr);
             drop(gr); drop(st);
             
-            int n = (int)games.size(), first = std::max(0, (int)cam - 1), last = std::min(n, first + shownCount(W) + 2);
-            const float wide = ch * 2.14f - cw;
+            int n = (int)games.size(), first = (int)std::floor(cam) - 1, last = first + columns + 3;
+            if (!looping) { first = std::max(0, first); last = std::min(n, last); }
+            const float wide = horizontal ? ch * 2.14f - cw : 0;
             auto place = [&](int i) {
-                float d = i - selX;
+                float d = i - selX, grow = std::max(0.f, 1 - std::abs(d));
                 float x = std::floor((80 + (i - cam) * step + wide * std::max(0.f, std::min(1.f, d))) * k + .5f) / k;
-                return D2D1::RectF(x, y, x + cw + wide * std::max(0.f, 1 - std::abs(d)), y + ch);
+                return D2D1::RectF(x, y, x + cw + wide * grow, y + ch);
+            };
+            auto paintArt = [&](int key, D2D1_RECT_F r, float alpha) {
+                ID2D1BitmapBrush* bb = 0;
+                if (!covers.count(key) || !covers[key] || FAILED(rt->CreateBitmapBrush(covers[key], &bb))) return false;
+                D2D1_SIZE_F z = covers[key]->GetSize();            // crop to fit, never stretch
+                float m = std::max((r.right - r.left) / z.width, (r.bottom - r.top) / z.height);
+                bb->SetTransform(D2D1::Matrix3x2F::Scale(m, m) * D2D1::Matrix3x2F::Translation((r.left + r.right - z.width * m) / 2, (r.top + r.bottom - z.height * m) / 2));
+                bb->SetOpacity(alpha);
+                rt->FillRoundedRectangle({r, (float)corner, (float)corner}, bb); drop(bb);
+                return true;
             };
             auto cover = [&](int i, D2D1_RECT_F r) {
-                int key = r.right - r.left > cw + wide / 2 && covers.count(100000 + i) && covers[100000 + i] ? 100000 + i : i;
+                int gi = looping ? wrap(i) : i;
                 D2D1_ROUNDED_RECT rr = {r, (float)corner, (float)corner};
-                ID2D1BitmapBrush* bb = 0;
-                if (covers.count(key) && covers[key] && SUCCEEDED(rt->CreateBitmapBrush(covers[key], &bb))) {
-                    D2D1_SIZE_F z = covers[key]->GetSize();
-                    bb->SetTransform(D2D1::Matrix3x2F::Scale((r.right - r.left) / z.width, ch / z.height) * D2D1::Matrix3x2F::Translation(r.left, r.top));
-                    rt->FillRoundedRectangle(rr, bb); drop(bb);
-                } else { b->SetColor(D2D1::ColorF(0x262626)); rt->FillRoundedRectangle(rr, b); text(games[i].f[0], 20, true, 0xf5f5f5, r); }
+                if (gi >= n) {                       // restart card: tiny image stretched = blur
+                    if (!paintArt(800000, r, 1)) { b->SetColor(D2D1::ColorF(0x303040)); rt->FillRoundedRectangle(rr, b); }
+                    b->SetColor(D2D1::ColorF(0xffffff, .18f)); rt->FillRoundedRectangle(rr, b);
+                    text(L"\u21BB", 90, false, 0xffffff, {r.left + cw / 2 - 36, r.top + ch / 2 - 65, r.right, r.bottom});
+                    return;
+                }
+                float mix = wide ? std::max(0.f, std::min(1.f, (r.right - r.left - cw) / wide)) : 0;
+                if (!paintArt(gi, r, 1)) { b->SetColor(D2D1::ColorF(0x262626)); rt->FillRoundedRectangle(rr, b); text(games[gi].f[0], 20, true, 0xf5f5f5, r); }
+                if (mix > 0) paintArt(100000 + gi, r, mix);
             };
             for (int i = first; i < last; i++) cover(i, place(i));
-            D2D1_RECT_F r = place(sel);
+            D2D1_RECT_F r = place(pos);
             b->SetColor(D2D1::ColorF(accent));
             rt->DrawRoundedRectangle({{r.left - 3, r.top - 3, r.right + 3, r.bottom + 3}, corner ? corner + 3.f : 0, corner ? corner + 3.f : 0}, b, 4);
             float x = r.left + 12;
@@ -322,9 +341,9 @@ static void paint(RECT dirty) {
     }
     if (state == OPTIONS && !games.empty()) {
         box({0, 0, W, 1080}, 0, .7f * page);
-        const wchar_t* names[] = {L"Play", L"Details", L"Edit game", L"Cancel"};
+        const wchar_t* names[] = {L"Play", L"Details", L"Edit game", L"Download metadata", L"Cancel"};
         text(games[sel].f[0], 36, true, 0xf5f5f5, {W / 2 - 220, 300, W / 2 + 400, 360});
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             float y = 380 + i * 80.f;
             if (i == item) box({W / 2 - 220, y, W / 2 + 220, y + 66}, accent, page);
             text(names[i], 30, true, i == item ? 0x141414 : 0xf5f5f5, {W / 2 - 190, y + 12, W / 2 + 220, y + 66});
@@ -347,7 +366,24 @@ static void paint(RECT dirty) {
             box({400, y, W - 80, y + h}, on ? accent : 0x2b2b2b, 1);
             text(v, 22, false, on ? 0x141414 : 0xf5f5f5, {416, y + 8, W - 96, y + h - 6});
         };
-        if (tab < 3) for (int i = 0; i < tabSize(); i++) {
+        if (tab == 2) {
+            for (int i = 0; i < 6; i++) {
+                float x = 80 + (i % 3) * 600.f, y = 200 + (i / 3) * 400.f;
+                D2D1_RECT_F q = {x, y, x + 560, y + 340};
+                box(q, 0x2b2b2b, 1);
+                if (i < 5) {
+                    int key = (i + 3) * 100000 + sel;
+                    if (covers.count(key) && covers[key]) {
+                        D2D1_SIZE_F z = covers[key]->GetSize();
+                        float m = std::min(540 / z.width, 290 / z.height), w2 = z.width * m / 2, h2 = z.height * m / 2;
+                        rt->DrawBitmap(covers[key], D2D1::RectF(x + 280 - w2, y + 150 - h2, x + 280 + w2, y + 150 + h2));
+                    }
+                    text(fields[tabStart() + i].label, 22, false, 0xf5f5f5, {x + 16, y + 305, x + 560, y + 340});
+                } else text(L"Open game folder", 28, true, 0xf5f5f5, {x + 160, y + 150, x + 560, y + 200});
+                if (i == item) { b->SetColor(D2D1::ColorF(accent)); rt->DrawRectangle(q, b, 5); }
+            }
+        }
+        else if (tab < 3) for (int i = 0; i < tabSize(); i++) {
             const Field& f = fields[tabStart() + i];
             row(i, f.label, games[sel].f[f.col], 190 + i * 62.f, f.col == 7 ? 310.f : 50.f);
         } else {
@@ -386,8 +422,11 @@ static void paint(RECT dirty) {
         auto n = [](int v) { return std::to_wstring(v); };
         wstring rows[] = {L"Covers per row:   < " + n(columns) + L" >", L"Bottom gradient:   < " + n(shade) + L"% >",
                           L"Hide mouse on controller:   < " + wstring(hideMouse ? L"On" : L"Off") + L" >",
-                          L"Cover corner radius:   < " + n(corner) + L" >"};
-        for (int i = 0; i < 4; i++) {
+                          L"Cover corner radius:   < " + n(corner) + L" >",
+                          L"Horizontal cover:   < " + wstring(horizontal ? L"On" : L"Off") + L" >",
+                          L"Keep selector on the left:   < " + wstring(leftLock ? L"On" : L"Off") + L" >",
+                          L"Loop game list:   < " + wstring(looping ? L"On" : L"Off") + L" >"};
+        for (int i = 0; i < 7; i++) {
             float y = 340 + i * 74.f;
             if (i == item) box({W / 2 - 360, y, W / 2 + 360, y + 66}, accent, page);
             text(rows[i], 28, true, i == item ? 0x141414 : 0xf5f5f5, {W / 2 - 330, y + 14, W / 2 + 360, y + 66});
@@ -403,26 +442,33 @@ static void onTop(bool top) { SetWindowPos(win, top ? HWND_TOPMOST : HWND_NOTOPM
 static void go(State s) { state = s; page = 0; item = 0; onTop(s == LAUNCHING); redraw(); }
 static void move(int d) {
     if (games.empty()) return;
-    if (state == MENU || state == OPTIONS) { item = (item + (d > 0 ? 1 : 3)) % 4; redraw(); return; }
+    if (state == MENU || state == OPTIONS) { int c = state == OPTIONS ? 5 : 4; item = (item + (d > 0 ? 1 : c - 1)) % c; redraw(); return; }
     if (state != BROWSE) return;
-    int next = std::max(0, std::min((int)games.size() - 1, sel + d));
+    int next = sel;
+    if (!looping) pos = next = std::max(0, std::min((int)games.size() - 1, sel + d));
+    else for (int i = 0; i < std::abs(d); i++) {
+        pos += d > 0 ? 1 : -1;
+        if (wrap(pos) == (int)games.size()) pos += d > 0 ? 1 : -1;
+        next = wrap(pos);
+    }
     if (next == sel) return;
     oldSel = sel; sel = next; accent = accentFor(sel); dir = d > 0 ? 1 : -1; titleT = 0; pop = 0;
     moved = GetTickCount64();
     redraw();
 }
 static wstring ini() { return data() + L"settings.ini"; }
-static int* values[] = {&columns, &shade, &hideMouse, &corner};
-static const wchar_t* keys[] = {L"columns", L"gradient", L"hidemouse", L"corner", L"accent", L"saturation", L"lightness"};
-static const int low[] = {5, 0, 0, 0, -100, -100}, high[] = {10, 100, 1, 40, 100, 100}, stepBy[] = {1, 10, 1, 2, 10, 10};
+static int* values[] = {&columns, &shade, &hideMouse, &corner, &horizontal, &leftLock, &looping};
+static const wchar_t* keys[] = {L"columns", L"gradient", L"hidemouse", L"corner", L"horizontal", L"leftlock", L"loop", L"accent", L"saturation", L"lightness"};
+static const int low[] = {5, 0, 0, 0, 0, 0, 0}, high[] = {10, 100, 1, 40, 1, 1, 1}, stepBy[] = {1, 10, 1, 2, 1, 1, 1};
 static void loadSettings() {
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 7; i++)
         *values[i] = std::max(low[i], std::min(high[i], (int)GetPrivateProfileIntW(L"ui", keys[i], *values[i], ini().c_str())));
 }
 static void adjust(int d) {
     *values[item] = std::max(low[item], std::min(high[item], *values[item] + d * stepBy[item]));
     WritePrivateProfileStringW(L"ui", keys[item], std::to_wstring(*values[item]).c_str(), ini().c_str());
-    if (item == 0) freeArt();                    // covers are decoded at their drawn size
+    if (item == 0 || item >= 4) freeArt();
+    if (item == 6) { pos = sel; selX = cam = (float)sel; }                    // covers are decoded at their drawn size
     if (!games.empty()) accent = accentFor(sel);
     redraw();
 }
@@ -435,6 +481,52 @@ static void commit() {
     }
     editing = false; redraw();
 }
+static wstring folderName(int i) {
+    wstring n = games[i].id;
+    for (auto& c : n) if (wcschr(L"\\/:*?\"<>|.'", c)) c = L'_';
+    return n;
+}
+static wstring mediaDir(int i) {
+    CreateDirectoryW((data() + L"art").c_str(), 0);
+    wstring d = data() + L"art\\" + folderName(i);
+    CreateDirectoryW(d.c_str(), 0);
+    return d;
+}
+static void scrape() {
+    if (scraper) return;
+    mediaDir(sel);
+    wstring name = games[sel].f[0];
+    name.erase(std::remove(name.begin(), name.end(), L'"'), name.end());
+    wstring d = data(); d.pop_back();
+    wstring args = L"-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File \"" + here() + L"scrape.ps1\" -Name \"" + name +
+                   L"\" -Data \"" + d + L"\" -Dir \"" + folderName(sel) + L"\"";
+    SHELLEXECUTEINFOW e{sizeof e};
+    e.fMask = SEE_MASK_NOCLOSEPROCESS; e.lpFile = L"powershell.exe"; e.lpParameters = args.c_str(); e.nShow = SW_HIDE;
+    hidden = false;
+    if (ShellExecuteExW(&e)) { scraper = e.hProcess; scraping = sel; }
+}
+static void applyScrape() {
+    CloseHandle(scraper); scraper = 0;
+    wstring file = data() + L"scrape_result.tsv";
+    HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    if (h == INVALID_HANDLE_VALUE) return;
+    std::string t(GetFileSize(h, 0), 0); DWORD n = 0;
+    ReadFile(h, &t[0], (DWORD)t.size(), &n, 0); CloseHandle(h); DeleteFileW(file.c_str());
+    wstring w(MultiByteToWideChar(CP_UTF8, 0, t.data(), n, 0, 0), 0);
+    MultiByteToWideChar(CP_UTF8, 0, t.data(), n, &w[0], (int)w.size());
+    size_t at = 0, end;
+    while ((end = w.find(L'\n', at)) != wstring::npos) {
+        wstring line = w.substr(at, end - at); at = end + 1;
+        if (!line.empty() && line.back() == L'\r') line.pop_back();
+        if (!line.empty() && line[0] == 0xFEFF) line.erase(0, 1);
+        size_t cut = line.find(L'\t');
+        if (cut == wstring::npos) continue;
+        for (const Field& f : fields) if (line.substr(0, cut) == f.key) {
+            games[scraping].f[f.col] = line.substr(cut + 1); put(scraping, f.key, games[scraping].f[f.col]);
+        }
+    }
+    freeArt(); redraw();
+}
 static void browseImage(const Field& f) {
     wchar_t file[MAX_PATH] = L"";
     OPENFILENAMEW o{sizeof o};
@@ -443,9 +535,9 @@ static void browseImage(const Field& f) {
     o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
     hidden = false;
     if (!GetOpenFileNameW(&o)) return;
-    CreateDirectoryW((data() + L"art").c_str(), 0);
+    mediaDir(sel);
     const wchar_t* ext = wcsrchr(file, L'.');
-    wstring rel = L"art\\" + std::to_wstring(GetTickCount64()) + L"_" + f.key + (ext ? ext : L"");
+    wstring rel = L"art\\" + folderName(sel) + L"\\" + std::to_wstring(GetTickCount64()) + L"_" + f.key + (ext ? ext : L"");
     if (!CopyFileW(file, (data() + rel).c_str(), FALSE)) return;
     put(sel, f.key, rel); games[sel].f[f.col] = rel;
     freeArt(); redraw();                     // reload with the new image
@@ -462,7 +554,7 @@ static void nav(int dx, int dy) {
         redraw();
     }
     else if (state != SETTINGS) move(dx ? dx : dy);
-    else if (dy) { item = (item + dy + 4) % 4; redraw(); }
+    else if (dy) { item = (item + dy + 7) % 7; redraw(); }
     else adjust(dx);
 }
 static void show() { go(BROWSE); moved = 0; ShowWindow(win, SW_RESTORE); SetForegroundWindow(win); }
@@ -492,7 +584,7 @@ static void confirm() {
     if (games.empty()) return;
     if (state == BROWSE || state == DETAILS) play();
     else if (state == OPTIONS) {
-        if (item == 0) play(); else if (item == 1) go(DETAILS); else if (item == 2) { tab = 0; grab = false; go(EDIT); } else go(BROWSE);
+        if (item == 0) play(); else if (item == 1) go(DETAILS); else if (item == 2) { tab = 0; grab = false; go(EDIT); } else if (item == 3) { go(BROWSE); scrape(); } else go(BROWSE);
     }
     else if (state == EDIT) {
         if (editing) commit();
@@ -501,8 +593,16 @@ static void confirm() {
             else if (item == 2) { draft = L"#"; editing = true; }
             else { put(sel, L"accent", L"0"); accent = accentFor(sel); readHsv(); }
             redraw();
-        } else if (tab == 2) browseImage(fields[tabStart() + item]);
+        } else if (tab == 2) {
+            if (item < 5) browseImage(fields[tabStart() + item]);
+            else ShellExecuteW(0, L"open", mediaDir(sel).c_str(), 0, 0, SW_SHOWNORMAL);
+        }
         else { draft = games[sel].f[fields[tabStart() + item].col]; editing = true; redraw(); }
+    }
+    else if (state == MENU) {
+        if (item == 3) DestroyWindow(win);
+        else if (item == 1) go(SETTINGS);
+        else { bool mini = item == 2; go(BROWSE); if (mini) ShowWindow(win, SW_MINIMIZE); }
     }
 }
 static void back() { if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
@@ -535,30 +635,41 @@ static void poll() {
         // A starter that exits at once is not the game closing.
         if (state == PLAYING) { if (playing >= 0) record(playing, unixNow() - playStart); playing = -1; show(); }
     }
+    if (scraper && WaitForSingleObject(scraper, 0) == WAIT_OBJECT_0) applyScrape();
     if (state == LAUNCHING) { watchLaunch(); redraw(); }
     if (state == PLAYING || IsIconic(win)) return;
     if (!games.empty()) {
         RECT rc; GetClientRect(win, &rc);
-        float k = rc.bottom / 1080.f, W = rc.right / k, c = camTarget(W), x = (float)sel;
-        if (rt && !busy) {                        // one decode at a time
+        float k = rc.bottom / 1080.f, W = rc.right / k, c = camTarget(W), x = (float)pos;
+        if (rt && !busy && state == EDIT && tab == 2)
+            for (int i = 0; i < 5; i++) {
+                int key = (i + 3) * 100000 + sel; const wstring& p = games[sel].f[fields[tabStart() + i].col];
+                if (!covers.count(key) && !p.empty()) { request(key, p, 480, 0); break; }
+            }
+        if (rt && !busy) {
             if (bgFor != sel && GetTickCount64() - moved > 220) { bgFor = sel; request(-1 - sel, games[sel].f[5], rc.right, rc.bottom); }
             else if (!covers.count(100000 + sel) && GetTickCount64() - moved > 120) {
                 float cw = (W - 144) / columns - 16;
                 const Game& g = games[sel];
-                request(100000 + sel, g.f[19].empty() ? g.f[5] : g.f[19], (UINT)(cw * 3 * k), (UINT)(cw * 1.4f * k));
+                request(100000 + sel, g.f[19].empty() ? g.f[5] : g.f[19], (UINT)(cw * 3 * k), 0);
             }
             else if (state == DETAILS && !covers.count(200000 + sel) && !games[sel].f[20].empty()) request(200000 + sel, games[sel].f[20], (UINT)(560 * k), 0);
+            else if (looping && !covers.count(800000)) request(800000, games[0].f[5], 32, 18);
             else for (int o = 0; o <= 2 * columns + 8; o++) {  // visible first, then neighbours
                 int m = columns + 2, i = (int)c + (o < m ? o : o % 2 ? (o - m + 1) / 2 + m - 1 : -(o - m + 2) / 2);
+                if (looping) i = wrap(i);
                 if (i >= 0 && i < (int)games.size() && !covers.count(i)) {
                     float cw = (W - 144) / columns - 16;
                     request(i, games[i].f[4], (UINT)(cw * k), (UINT)(cw * 1.4f * k)); break;
                 }
             }
         }
-        for (auto i = covers.begin(); i != covers.end();)
-            if (std::abs(i->first % 100000 - sel) > 2 * columns + 8) { drop(i->second); i = covers.erase(i); }
+        for (auto i = covers.begin(); i != covers.end();) {
+            int d = std::abs(i->first % 100000 - sel);
+            if (looping) d = std::min(d, slots() - d);
+            if (i->first < 800000 && d > 2 * columns + 8) { drop(i->second); i = covers.erase(i); }
             else ++i;
+        }
         ULONGLONG now = GetTickCount64();
         float dt = std::min(50.f, (float)(now - tick)); tick = now;
         bool row = std::abs(c - cam) > .003f || std::abs(x - selX) > .003f || titleT < 1;
