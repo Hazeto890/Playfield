@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 using std::wstring;
 
@@ -28,12 +29,17 @@ static State state = BROWSE;
 static float cam, selX, fade = 1, page = 1;
 static ULONGLONG moved, launched, seen;
 static int item;
+static ID2D1Bitmap* prevBg;
+static int oldSel, dir = 1, gen;
+static float titleT = 1, pop = 1;
+static bool busy;
+struct Job { int key, gen; UINT w, h; wstring path; std::vector<BYTE> px; };
 static std::map<int, ID2D1Bitmap*> covers;   // only what is on screen
 
 template <class T> static void drop(T*& p) { if (p) p->Release(); p = nullptr; }
 static void freeArt() {
     for (auto& c : covers) drop(c.second);
-    covers.clear(); drop(bg); bgFor = -1; drop(rt);
+    covers.clear(); drop(bg); drop(prevBg); gen++; bgFor = -1; drop(rt);
 }
 static wstring here() {
     wchar_t p[MAX_PATH]; GetModuleFileNameW(nullptr, p, MAX_PATH);
@@ -55,26 +61,45 @@ static void loadLibrary() {
     }
     if (!g.f[0].empty()) games.push_back(g);
 }
-// Decode straight to the drawn size, so large art never sits in memory.
-static ID2D1Bitmap* load(const wstring& path, UINT w, UINT h) {
-    IWICBitmapDecoder* d = 0; IWICBitmapFrameDecode* f = 0; IWICBitmapScaler* s = 0;
-    IWICFormatConverter* c = 0; ID2D1Bitmap* out = 0;
-    if (!path.empty() && SUCCEEDED(wic->CreateDecoderFromFilename(path.c_str(), 0, GENERIC_READ,
-            WICDecodeMetadataCacheOnDemand, &d)) && SUCCEEDED(d->GetFrame(0, &f))) {
-        wic->CreateBitmapScaler(&s); wic->CreateFormatConverter(&c);
-        if (SUCCEEDED(s->Initialize(f, w, h, WICBitmapInterpolationModeFant)) &&
-            SUCCEEDED(c->Initialize(s, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, 0, 0,
-                                    WICBitmapPaletteTypeCustom)))
-            rt->CreateBitmapFromWicBitmap(c, 0, &out);
+// Decode on a worker thread, straight to the drawn size: input never waits.
+static void decode(Job* j, HWND to) {
+    CoInitializeEx(0, COINIT_MULTITHREADED);
+    IWICImagingFactory* fac = 0; IWICBitmapDecoder* d = 0; IWICBitmapFrameDecode* f = 0;
+    IWICBitmapScaler* s = 0; IWICFormatConverter* c = 0;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory, (void**)&fac))
+        && SUCCEEDED(fac->CreateDecoderFromFilename(j->path.c_str(), 0, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &d))
+        && SUCCEEDED(d->GetFrame(0, &f))) {
+        fac->CreateBitmapScaler(&s); fac->CreateFormatConverter(&c);
+        j->px.resize(j->w * j->h * 4);
+        if (FAILED(s->Initialize(f, j->w, j->h, WICBitmapInterpolationModeFant)) ||
+            FAILED(c->Initialize(s, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, 0, 0, WICBitmapPaletteTypeCustom)) ||
+            FAILED(c->CopyPixels(0, j->w * 4, (UINT)j->px.size(), j->px.data()))) j->px.clear();
     }
-    drop(c); drop(s); drop(f); drop(d);
-    return out;
+    drop(c); drop(s); drop(f); drop(d); drop(fac);
+    CoUninitialize();
+    if (!PostMessageW(to, WM_APP + 1, 0, (LPARAM)j)) delete j;
 }
-static void text(const wstring& s, float size, bool bold, UINT32 rgb, D2D1_RECT_F r) {
+static void request(int key, const wstring& path, UINT w, UINT h) {
+    busy = true;
+    std::thread(decode, new Job{key, gen, w, h, path, {}}, win).detach();
+}
+static void arrived(Job* j) {
+    busy = false;
+    if (j->gen == gen && rt) {
+        ID2D1Bitmap* b = 0;
+        if (!j->px.empty()) rt->CreateBitmap(D2D1::SizeU(j->w, j->h), j->px.data(), j->w * 4,
+            D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), &b);
+        if (j->key >= 0) covers[j->key] = b;
+        else { drop(prevBg); prevBg = bg; bg = b; fade = 0; }
+        InvalidateRect(win, 0, FALSE);
+    }
+    delete j;
+}
+static void text(const wstring& s, float size, bool bold, UINT32 rgb, D2D1_RECT_F r, float a = 1) {
     IDWriteTextFormat* f = 0; ID2D1SolidColorBrush* b = 0;
     dw->CreateTextFormat(L"Segoe UI", 0, bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", &f);
-    rt->CreateSolidColorBrush(D2D1::ColorF(rgb), &b);
+    rt->CreateSolidColorBrush(D2D1::ColorF(rgb, a), &b);
     if (f && b) rt->DrawTextW(s.c_str(), (UINT32)s.size(), f, r, b, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     drop(f); drop(b);
 }
@@ -101,7 +126,10 @@ static void paint() {
     if (games.empty()) text(L"No library.tsv found. Run export.ps1 in Playnite.", 32, false, 0xf5f5f5, {80, 80, W, 200});
     else {
         const Game& g = games[sel];
-        if (bg) rt->DrawBitmap(bg, D2D1::RectF(0, 0, W, 1080), fade);
+        float e = 1 - (1 - fade) * (1 - fade) * (1 - fade);
+        float dx = (float)(int)((1 - e) * 90 * dir * k) / k;     // whole pixels are cheaper
+        if (prevBg && fade < 1) rt->DrawBitmap(prevBg, D2D1::RectF(0, 0, W, 1080));
+        if (bg) rt->DrawBitmap(bg, D2D1::RectF(dx, 0, W + dx, 1080), e, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
         float slide = (1 - page) * 40;
         if (state == LAUNCHING || state == PLAYING) {
             box({0, 0, W, 1080}, 0, .7f);
@@ -119,23 +147,32 @@ static void paint() {
             text(L"A   Play", 30, true, 0x141414, {140, 915, 320, 960});
             text(L"B  Back", 18, false, 0xf5f5f5, {80, 1030, W, 1070});
         } else {
-            box({0, 560, W, 1080}, 0, .55f);
+            ID2D1GradientStopCollection* st = 0; ID2D1LinearGradientBrush* gr = 0;
+            D2D1_GRADIENT_STOP stops[2] = {{0, D2D1::ColorF(0, 0)}, {1, D2D1::ColorF(0, .92f)}};
+            if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &st)) &&
+                SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({0, 440}, {0, 1080}), st, &gr)))
+                rt->FillRectangle({0, 440, W, 1080}, gr);
+            drop(gr); drop(st);
             const float cw = 200, ch = 280, y = 640;
-            int n = (int)games.size(), first = std::max(0, (int)cam - 1);
-            int last = std::min(n, first + shownCount(W) + 2);
-            for (auto i = covers.begin(); i != covers.end();)      // keep a small margin cached
-                if (i->first < first - 12 || i->first > last + 12) { drop(i->second); i = covers.erase(i); }
-                else ++i;
+            int n = (int)games.size(), first = (int)cam, last = std::min(n, first + shownCount(W));
+            auto cover = [&](int i, D2D1_RECT_F r) {
+                if (covers.count(i) && covers[i]) rt->DrawBitmap(covers[i], r);
+                else { box(r, 0x262626, 1); text(games[i].f[0], 20, true, 0xf5f5f5, r); }
+            };
             for (int i = first; i < last; i++) {
                 float x = 80 + (i - cam) * 216;
-                if (!covers.count(i)) covers[i] = load(games[i].f[4], (UINT)(cw * k), (UINT)(ch * k));
-                if (covers[i]) rt->DrawBitmap(covers[i], D2D1::RectF(x, y, x + cw, y + ch));
-                else text(games[i].f[0], 22, true, 0xf5f5f5, {x, y, x + cw, y + ch});
+                if (i != sel) cover(i, {x, y, x + cw, y + ch});
             }
-            float x = 80 + selX * 216;
+            float x = 80 + selX * 216, g2 = 12 * pop;
+            D2D1_RECT_F r = {x - g2, y - g2 * 1.4f, x + cw + g2, y + ch + g2 * 1.4f};
+            cover(sel, r);
             b->SetColor(D2D1::ColorF(0xdbbda1));
-            rt->DrawRectangle({x - 5, y - 5, x + cw + 5, y + ch + 5}, b, 4);
-            text(g.f[0], 20, true, 0xf5f5f5, {x - 5, y + ch + 16, x + 420, y + ch + 46});
+            rt->DrawRectangle({r.left - 4, r.top - 4, r.right + 4, r.bottom + 4}, b, 4);
+            if (titleT < 1) {
+                float ox = 80 + (oldSel - cam) * 216;
+                text(games[oldSel].f[0], 20, true, 0xf5f5f5, {ox - 12, y + ch + 28, ox + 420, y + ch + 60}, std::max(0.f, 1 - titleT * 2));
+            }
+            text(g.f[0], 20, true, 0xf5f5f5, {x - 12, y + ch + 28, x + 420, y + ch + 60}, std::max(0.f, titleT * 2 - 1));
             text(L"A  Play     Y  Details     LB / RB  Jump     Start  Menu", 18, false, 0xf5f5f5, {80, 1030, W, 1070});
         }
     }
@@ -152,12 +189,15 @@ static void paint() {
     drop(b);
     if (rt->EndDraw() == (HRESULT)D2DERR_RECREATE_TARGET) freeArt();
 }
-static void go(State s) { state = s; page = 0; item = 0; redraw(); }
+static void onTop(bool top) { SetWindowPos(win, top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+static void go(State s) { state = s; page = 0; item = 0; onTop(s == LAUNCHING); redraw(); }
 static void move(int d) {
     if (games.empty()) return;
     if (state == MENU) { item = (item + (d > 0 ? 1 : 2)) % 3; redraw(); return; }
     if (state != BROWSE) return;
-    sel = std::max(0, std::min((int)games.size() - 1, sel + d));
+    int next = std::max(0, std::min((int)games.size() - 1, sel + d));
+    if (next == sel) return;
+    oldSel = sel; sel = next; dir = d > 0 ? 1 : -1; titleT = 0; pop = 0;
     moved = GetTickCount64();
     redraw();
 }
@@ -190,13 +230,16 @@ static void watchLaunch() {
     ULONGLONG now = GetTickCount64();
     HWND f = GetForegroundWindow();
     RECT r{};
-    bool other = f && f != win && GetWindowRect(f, &r);
+    wchar_t cls[32] = L"";
+    if (f) GetClassNameW(f, cls, 32);      // the desktop fills the screen but is not the game
+    bool shell = !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd");
+    bool other = f && f != win && !shell && GetWindowRect(f, &r);
     if (other && !seen) seen = now;
     if (!other) seen = 0;
     bool big = other && r.right - r.left >= GetSystemMetrics(SM_CXSCREEN) * 8 / 10
                      && r.bottom - r.top >= GetSystemMetrics(SM_CYSCREEN) * 8 / 10;
-    if ((big && now - seen > 1000) || (other && now - seen > 8000)) {
-        state = PLAYING; ShowWindow(win, SW_MINIMIZE); freeArt();
+    if ((big && now - seen > 1500) || (other && now - seen > 8000)) {
+        state = PLAYING; onTop(false); ShowWindow(win, SW_MINIMIZE); freeArt();
         SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
     } else if (now - launched > 90000) go(BROWSE);
 }
@@ -209,15 +252,26 @@ static void poll() {
     if (state == LAUNCHING) { watchLaunch(); redraw(); }
     if (state == PLAYING || IsIconic(win)) return;
     if (!games.empty()) {
-        if (bgFor != sel && GetTickCount64() - moved > 180) {   // only once scrolling rests
-            drop(bg); RECT rc; GetClientRect(win, &rc);
-            if (rt) { bg = load(games[sel].f[5], rc.right, rc.bottom); bgFor = sel; fade = 0; redraw(); }
-        }
         RECT rc; GetClientRect(win, &rc);
-        float W = rc.right * 1080.f / rc.bottom, c = camTarget(W), x = sel - c;
-        if (std::abs(c - cam) + std::abs(x - selX) > .002f || fade < 1 || page < 1) {
-            cam += (c - cam) * .3f; selX += (x - selX) * .35f;
-            fade = std::min(1.f, fade + .12f); page = std::min(1.f, page + .14f);
+        float k = rc.bottom / 1080.f, W = rc.right / k, c = camTarget(W), x = sel - c;
+        cam = c;                                  // the row jumps, only the selection glides
+        if (rt && !busy) {                        // one decode at a time
+            if (bgFor != sel && GetTickCount64() - moved > 220) { bgFor = sel; request(-1 - sel, games[sel].f[5], rc.right, rc.bottom); }
+            else for (int o = 0; o <= 24; o++) {  // visible first, then neighbours
+                int i = (int)c + (o < 12 ? o : o % 2 ? (o - 11) / 2 + 11 : -(o - 10) / 2);
+                if (i >= 0 && i < (int)games.size() && !covers.count(i)) {
+                    request(i, games[i].f[4], (UINT)(200 * k), (UINT)(280 * k)); break;
+                }
+            }
+        }
+        for (auto i = covers.begin(); i != covers.end();)
+            if (std::abs(i->first - sel) > 40) { drop(i->second); i = covers.erase(i); }
+            else ++i;
+        if (std::abs(x - selX) > .002f || fade < 1 || page < 1 || titleT < 1 || pop < 1) {
+            selX += (x - selX) * .45f;
+            fade = std::min(1.f, fade + .028f);   // about 0.6 s
+            titleT = std::min(1.f, titleT + .07f);
+            page = std::min(1.f, page + .14f); pop = std::min(1.f, pop + .18f);
             redraw();
         }
     }
@@ -250,6 +304,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     case WM_PAINT: paint(); ValidateRect(w, 0); return 0;
     case WM_TIMER: poll(); return 0;
     case WM_APP: show(); return 0;
+    case WM_APP + 1: arrived((Job*)lp); return 0;
     case WM_SIZE: freeArt(); return 0;
     case WM_KEYDOWN:
         if (wp == VK_LEFT || wp == VK_UP) move(-1);
