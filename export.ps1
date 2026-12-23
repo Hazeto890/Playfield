@@ -29,7 +29,7 @@ $lines = foreach ($g in $api.Database.Games | Sort-Object Name) {
     $desc = [Net.WebUtility]::HtmlDecode(("$($g.Description)" -replace '<[^>]+>', ' ')) -replace '\s+', ' '
     $time = [string]$g.Playtime
     $last = if ($g.LastActivity) { [DateTimeOffset]::new($g.LastActivity).ToUnixTimeSeconds() } else { 0 }
-    (@($g.Name, $exe, $arg, $dir, $art[0], $art[1], $info, $desc, $time, $last) | ForEach-Object { "$_" -replace '[\t\r\n]', ' ' }) -join "`t"
+    (@($g.Name, $exe, $arg, $dir, $art[0], $art[1], $info, $desc, $time, $last, ($g.Platforms.Name -join ', '), ($g.Genres.Name -join ', '), ($g.Developers.Name -join ', '), ($g.Publishers.Name -join ', '), "$($g.ReleaseDate)", ($g.AgeRatings.Name -join ', '), $g.CompletionStatus.Name, $(if ($g.InstallSize) { "{0:N1} GB" -f ($g.InstallSize / 1GB) }), '') | ForEach-Object { "$_" -replace '[\t\r\n]', ' ' }) -join "`t"
 }
 $lines | Set-Content $out -Encoding UTF8
 "Exported $(@($lines).Count) games to $out"

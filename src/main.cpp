@@ -16,7 +16,7 @@
 using std::wstring;
 
 // name, exe or URL, arguments, work dir, cover, background, info
-struct Game { wstring f[10]; };
+struct Game { wstring f[19], id; };
 static std::vector<Game> games;
 static int sel;
 static HWND win;
@@ -27,7 +27,15 @@ static IWICImagingFactory* wic;
 static ID2D1HwndRenderTarget* rt;
 static ID2D1Bitmap* bg;
 static int bgFor = -1;
-enum State { BROWSE, DETAILS, MENU, LAUNCHING, PLAYING, SETTINGS };
+enum State { BROWSE, DETAILS, MENU, LAUNCHING, PLAYING, SETTINGS, OPTIONS, EDIT };
+static bool editing, skipChar;
+static wstring draft;
+struct Field { const wchar_t* label; const wchar_t* key; int col; };   // col -1: accent only
+static const Field fields[] = {{L"Name",L"name",0},{L"Platform",L"platform",10},{L"Genres",L"genres",11},{L"Developer",L"developer",12},
+    {L"Publisher",L"publisher",13},{L"Release date",L"date",14},{L"Age rating",L"age",15},{L"Status",L"status",16},{L"Install size",L"size",17},
+    {L"Description",L"description",7},{L"Play: file or URL",L"path",1},{L"Play: arguments",L"args",2},{L"Play: folder",L"dir",3},
+    {L"Play: emulator",L"emulator",18},{L"Accent",L"accent",-1},{L"Accent saturation",L"saturation",-1},{L"Accent lightness",L"lightness",-1}};
+static const int FIELDS = 17;
 static State state = BROWSE;
 static float cam, selX, fade = 1, page = 1;
 static ULONGLONG moved, launched, seen;
@@ -37,7 +45,7 @@ static int oldSel, dir = 1, gen;
 static float titleT = 1, pop = 1;
 static bool busy, animating;
 static ULONGLONG tick, fullAt;
-static int columns = 8, shade = 90, hideMouse = 1, preset, sat, light;
+static int columns = 8, shade = 90, hideMouse = 1, unused;
 static bool hidden;
 static ULONGLONG playStart;
 static int playing = -1;
@@ -69,8 +77,8 @@ static void loadLibrary() {
     for (wchar_t c : w) {
         if (c == 0xFEFF || c == L'\r') continue;
         if (c == L'\t') col++;
-        else if (c == L'\n') { if (!g.f[0].empty()) games.push_back(g); g = Game(); col = 0; }
-        else if (col < 10) g.f[col] += c;
+        else if (c == L'\n') { g.id = g.f[0]; if (!g.f[0].empty()) games.push_back(g); g = Game(); col = 0; }
+        else if (col < 19) g.f[col] += c;
     }
     if (!g.f[0].empty()) games.push_back(g);
 }
@@ -92,6 +100,23 @@ static void decode(Job* j, HWND to) {
     CoUninitialize();
     if (!PostMessageW(to, WM_APP + 1, 0, (LPARAM)j)) delete j;
 }
+static wstring get(int i, const wchar_t* key, const wstring& def) {
+    static wchar_t v[8192];
+    GetPrivateProfileStringW(games[i].id.c_str(), key, def.c_str(), v, 8192, (data() + L"edits.ini").c_str());
+    return v;
+}
+static void put(int i, const wchar_t* key, const wstring& v) {
+    wstring file = data() + L"edits.ini";
+    HANDLE h = CreateFileW(file.c_str(), GENERIC_WRITE, 0, 0, CREATE_NEW, 0, 0);
+    if (h != INVALID_HANDLE_VALUE) { DWORD n; WriteFile(h, "\xff\xfe", 2, &n, 0); CloseHandle(h); }
+    WritePrivateProfileStringW(games[i].id.c_str(), key, v.c_str(), file.c_str());
+}
+static void applyEdits() {
+    for (int i = 0; i < (int)games.size(); i++) {
+        if (games[i].id.empty()) games[i].id = games[i].f[0];
+        for (const Field& f : fields) if (f.col >= 0) games[i].f[f.col] = get(i, f.key, games[i].f[f.col]);
+    }
+}
 static UINT32 dominant(const std::vector<BYTE>& px) {
     std::vector<float> score(4096); int best = -1; float top = 0;
     for (size_t i = 0; i + 3 < px.size(); i += 16) {
@@ -104,9 +129,10 @@ static UINT32 dominant(const std::vector<BYTE>& px) {
 }
 // Preset or cover colour, or a per-game override in data\accents.ini, then adjusted.
 static UINT32 accentFor(int i) {
-    wchar_t hex[16] = L"";
-    GetPrivateProfileStringW(L"accent", games[i].f[0].c_str(), L"", hex, 16, (data() + L"accents.ini").c_str());
-    UINT32 c = hex[0] == L'#' ? wcstoul(hex + 1, 0, 16) : preset ? presets[preset] : found.count(i) ? found[i] : 0xdbbda1;
+    wstring a = get(i, L"accent", L"0");
+    int p = _wtoi(a.c_str()) & 7;
+    int sat = _wtoi(get(i, L"saturation", L"0").c_str()), light = _wtoi(get(i, L"lightness", L"0").c_str());
+    UINT32 c = a[0] == L'#' ? wcstoul(a.c_str() + 1, 0, 16) : p ? presets[p] : found.count(i) ? found[i] : 0xdbbda1;
     float v[3] = {float(c >> 16 & 255), float(c >> 8 & 255), float(c & 255)};
     float luma = .299f * v[0] + .587f * v[1] + .114f * v[2], l = light / 100.f;
     UINT32 out = 0;
@@ -164,7 +190,7 @@ static ULONGLONG unixNow() {
 }
 static ULONGLONG stat(int i, const wchar_t* key, int column) {
     wchar_t v[32];
-    GetPrivateProfileStringW(games[i].f[0].c_str(), key, games[i].f[column].c_str(), v, 32, (data() + L"stats.ini").c_str());
+    GetPrivateProfileStringW(games[i].id.c_str(), key, games[i].f[column].c_str(), v, 32, (data() + L"stats.ini").c_str());
     return wcstoull(v, 0, 10);
 }
 static void record(int i, ULONGLONG add) {
@@ -172,8 +198,8 @@ static void record(int i, ULONGLONG add) {
     HANDLE h = CreateFileW(file.c_str(), GENERIC_WRITE, 0, 0, CREATE_NEW, 0, 0);   // UTF-16 keeps any title
     if (h != INVALID_HANDLE_VALUE) { DWORD n; WriteFile(h, "\xff\xfe", 2, &n, 0); CloseHandle(h); }
     ULONGLONG total = stat(i, L"seconds", 8) + add;
-    WritePrivateProfileStringW(games[i].f[0].c_str(), L"seconds", std::to_wstring(total).c_str(), file.c_str());
-    WritePrivateProfileStringW(games[i].f[0].c_str(), L"last", std::to_wstring(unixNow()).c_str(), file.c_str());
+    WritePrivateProfileStringW(games[i].id.c_str(), L"seconds", std::to_wstring(total).c_str(), file.c_str());
+    WritePrivateProfileStringW(games[i].id.c_str(), L"last", std::to_wstring(unixNow()).c_str(), file.c_str());
 }
 static wstring played(int i) {
     ULONGLONG t = stat(i, L"seconds", 8), last = stat(i, L"last", 9);
@@ -218,8 +244,8 @@ static void paint(RECT dirty) {
         } else if (state == DETAILS) {
             box({0, 0, W, 1080}, 0, .65f * page);
             text(g.f[0], 56, true, 0xf5f5f5, {80, 140 + slide, W - 80, 220 + slide});
-            text(g.f[6], 22, false, accent, {80, 230 + slide, W - 80, 265 + slide});
-            text(played(sel), 22, false, accent, {80, 268 + slide, W - 80, 300 + slide});
+            text(g.f[10] + L"  •  " + g.f[12] + L"  •  " + g.f[14] + L"  •  " + g.f[11], 22, false, accent, {80, 230 + slide, W - 80, 265 + slide});
+            text(played(sel) + L"  •  " + g.f[15] + L"  •  " + g.f[17] + L"  •  " + g.f[16], 22, false, accent, {80, 268 + slide, W - 80, 300 + slide});
             text(g.f[7], 24, false, 0xf5f5f5, {80, 330 + slide, std::min(W - 80, 1080.f), 850});
             box({80, 900, 320, 970}, accent, page);
             drawButton(rt, dw, Btn::A, 110, 935);
@@ -252,11 +278,12 @@ static void paint(RECT dirty) {
             float x = r.left + 12;
             text(g.f[0], 20, true, 0xf5f5f5, {x - 12, y + ch + 28, x + 420, y + ch + 60}, titleT);
             text(played(sel), 16, false, 0xbbbbbb, {x - 12, y + ch + 56, x + 420, y + ch + 80}, titleT);
-            float h = hint(80, Btn::A, L"Play");
+            hint(80, Btn::Guide, L"Menu");
+            float h = hint(W - 660, Btn::A, L"Play");
             h = hint(h, Btn::Y, L"Details");
             drawButton(rt, dw, Btn::LB, h, 1045);
             h = hint(h + 46, Btn::RB, L"Jump");
-            hint(h, Btn::Menu, L"Menu");
+            hint(h, Btn::Menu, L"Options");
         }
     }
     if (state == MENU) {
@@ -268,15 +295,40 @@ static void paint(RECT dirty) {
             text(names[i], 30, true, i == item ? 0x141414 : 0xf5f5f5, {W / 2 - 190, y + 12, W / 2 + 220, y + 66});
         }
     }
+    if (state == OPTIONS && !games.empty()) {
+        box({0, 0, W, 1080}, 0, .7f * page);
+        const wchar_t* names[] = {L"Play", L"Details", L"Edit game", L"Cancel"};
+        text(games[sel].f[0], 36, true, 0xf5f5f5, {W / 2 - 220, 300, W / 2 + 400, 360});
+        for (int i = 0; i < 4; i++) {
+            float y = 380 + i * 80.f;
+            if (i == item) box({W / 2 - 220, y, W / 2 + 220, y + 66}, accent, page);
+            text(names[i], 30, true, i == item ? 0x141414 : 0xf5f5f5, {W / 2 - 190, y + 12, W / 2 + 220, y + 66});
+        }
+    }
+    if (state == EDIT) {
+        box({0, 0, W, 1080}, 0x1c1c1c, .97f);
+        text(L"Edit game details", 36, true, 0xf5f5f5, {80, 40, W - 200, 100});
+        for (int i = 0; i < FIELDS; i++) {
+            float y = 120 + i * 52.f;
+            const Field& f = fields[i];
+            wstring v = f.col >= 0 ? games[sel].f[f.col] : get(sel, f.key, L"0");
+            if (i == 14 && v[0] != L'#') v = presetNames[_wtoi(v.c_str()) & 7];
+            if (editing && i == item) v = (draft.size() > 90 ? draft.substr(draft.size() - 90) : draft) + L"_";
+            text(f.label, 22, false, 0xbbbbbb, {80, y + 8, 380, y + 48});
+            box({400, y, W - 80, y + 46}, i == item ? accent : 0x2b2b2b, 1);
+            text(v, 22, i == item, i == item ? 0x141414 : 0xf5f5f5, {416, y + 8, W - 96, y + 40});
+        }
+        hint(80, Btn::B, editing ? L"Cancel" : L"Back");
+        hint(W - 660, Btn::A, editing ? L"Save" : L"Type");
+        text(L"Type with a keyboard, Ctrl+V pastes", 20, false, 0xbbbbbb, {W - 480, 1031, W, 1062});
+    }
     if (state == SETTINGS) {
         box({0, 0, W, 1080}, 0, .8f * page);
         text(L"Settings", 48, true, 0xf5f5f5, {W / 2 - 360, 260, W / 2 + 360, 330});
         auto n = [](int v) { return std::to_wstring(v); };
         wstring rows[] = {L"Covers per row:   < " + n(columns) + L" >", L"Bottom gradient:   < " + n(shade) + L"% >",
-                          L"Hide mouse on controller:   < " + wstring(hideMouse ? L"On" : L"Off") + L" >",
-                          L"Accent colour:   < " + wstring(presetNames[preset]) + L" >",
-                          L"Accent saturation:   < " + n(sat) + L"% >", L"Accent lightness:   < " + n(light) + L"% >"};
-        for (int i = 0; i < 6; i++) {
+                          L"Hide mouse on controller:   < " + wstring(hideMouse ? L"On" : L"Off") + L" >"};
+        for (int i = 0; i < 3; i++) {
             float y = 340 + i * 74.f;
             if (i == item) box({W / 2 - 360, y, W / 2 + 360, y + 66}, accent, page);
             text(rows[i], 28, true, i == item ? 0x141414 : 0xf5f5f5, {W / 2 - 330, y + 14, W / 2 + 360, y + 66});
@@ -292,7 +344,7 @@ static void onTop(bool top) { SetWindowPos(win, top ? HWND_TOPMOST : HWND_NOTOPM
 static void go(State s) { state = s; page = 0; item = 0; onTop(s == LAUNCHING); redraw(); }
 static void move(int d) {
     if (games.empty()) return;
-    if (state == MENU) { item = (item + (d > 0 ? 1 : 3)) % 4; redraw(); return; }
+    if (state == MENU || state == OPTIONS) { item = (item + (d > 0 ? 1 : 3)) % 4; redraw(); return; }
     if (state != BROWSE) return;
     int next = std::max(0, std::min((int)games.size() - 1, sel + d));
     if (next == sel) return;
@@ -301,11 +353,11 @@ static void move(int d) {
     redraw();
 }
 static wstring ini() { return data() + L"settings.ini"; }
-static int* values[] = {&columns, &shade, &hideMouse, &preset, &sat, &light};
+static int* values[] = {&columns, &shade, &hideMouse};
 static const wchar_t* keys[] = {L"columns", L"gradient", L"hidemouse", L"accent", L"saturation", L"lightness"};
 static const int low[] = {5, 0, 0, 0, -100, -100}, high[] = {10, 100, 1, 7, 100, 100}, stepBy[] = {1, 10, 1, 1, 10, 10};
 static void loadSettings() {
-    for (int i = 0; i < 6; i++)
+    for (int i = 0; i < 3; i++)
         *values[i] = std::max(low[i], std::min(high[i], (int)GetPrivateProfileIntW(L"ui", keys[i], *values[i], ini().c_str())));
 }
 static void adjust(int d) {
@@ -315,9 +367,28 @@ static void adjust(int d) {
     if (!games.empty()) accent = accentFor(sel);
     redraw();
 }
+static void commit() {
+    const Field& f = fields[item];
+    put(sel, f.key, draft);
+    if (f.col >= 0) games[sel].f[f.col] = draft;
+    editing = false; accent = accentFor(sel);
+    if (item == 0) freeArt();
+    redraw();
+}
 static void nav(int dx, int dy) {
-    if (state != SETTINGS) move(dx ? dx : dy);
-    else if (dy) { item = (item + dy + 6) % 6; redraw(); }
+    if (state == EDIT) {
+        if (editing) return;
+        if (dy) item = (item + dy + FIELDS) % FIELDS;
+        else if (item >= 14) {                       // accent rows step with left / right
+            int v = _wtoi(get(sel, fields[item].key, L"0").c_str());
+            v = item == 14 ? (v + dx + 8) % 8 : std::max(-100, std::min(100, v + dx * 10));
+            put(sel, fields[item].key, std::to_wstring(v));
+            accent = accentFor(sel);
+        }
+        redraw();
+    }
+    else if (state != SETTINGS) move(dx ? dx : dy);
+    else if (dy) { item = (item + dy + 3) % 3; redraw(); }
     else adjust(dx);
 }
 static void show() { go(BROWSE); moved = 0; ShowWindow(win, SW_RESTORE); SetForegroundWindow(win); }
@@ -328,6 +399,13 @@ static void play() {
     s.lpFile = g.f[1].c_str(); s.lpParameters = g.f[2].c_str();
     s.lpDirectory = g.f[3].empty() ? nullptr : g.f[3].c_str();
     s.nShow = SW_SHOWNORMAL;
+    wstring params = g.f[2];
+    if (!g.f[18].empty()) {                  // emulator: {file} in arguments is the game
+        wstring file = L"\"" + g.f[1] + L"\"";
+        size_t at = params.find(L"{file}");
+        if (at != wstring::npos) params.replace(at, 6, file); else params += L" " + file;
+        s.lpFile = g.f[18].c_str(); s.lpParameters = params.c_str(); s.lpDirectory = nullptr;
+    }
     if (running) { CloseHandle(running); running = 0; }
     go(LAUNCHING);
     launched = GetTickCount64(); seen = 0;
@@ -339,13 +417,20 @@ static void play() {
 static void confirm() {
     if (games.empty()) return;
     if (state == BROWSE || state == DETAILS) play();
+    else if (state == OPTIONS) {
+        if (item == 0) play(); else if (item == 1) go(DETAILS); else if (item == 2) go(EDIT); else go(BROWSE);
+    }
+    else if (state == EDIT) {
+        if (editing) commit();
+        else if (item < 15) { draft = fields[item].col >= 0 ? games[sel].f[fields[item].col] : L"#"; editing = true; redraw(); }
+    }
     else if (state == MENU) {
         if (item == 3) DestroyWindow(win);
         else if (item == 1) go(SETTINGS);
         else { bool mini = item == 2; go(BROWSE); if (mini) ShowWindow(win, SW_MINIMIZE); }
     }
 }
-static void back() { if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
+static void back() { if (editing) { editing = false; redraw(); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
 // The launching screen stays until another window fills the screen.
 static void watchLaunch() {
     ULONGLONG now = GetTickCount64();
@@ -367,6 +452,8 @@ static void watchLaunch() {
         SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
     } else if (now - launched > 90000) go(BROWSE);
 }
+typedef DWORD(WINAPI* PadFn)(DWORD, XINPUT_STATE*);
+static PadFn getPad = XInputGetState;
 static void poll() {
     if (running && WaitForSingleObject(running, 0) == WAIT_OBJECT_0) {
         CloseHandle(running); running = 0;
@@ -414,8 +501,9 @@ static void poll() {
     if (t.wMinute != minute) { minute = t.wMinute; redraw(); }
     static WORD last; static ULONGLONG since, next;
     if (GetForegroundWindow() != win) return;
-    XINPUT_STATE s{};
-    if (XInputGetState(0, &s)) return;
+    struct { XINPUT_STATE x; DWORD spare; } st{};
+    if (getPad(0, &st.x)) return;
+    XINPUT_STATE& s = st.x;
     WORD b = s.Gamepad.wButtons;
     if (s.Gamepad.sThumbLX < -20000) b |= XINPUT_GAMEPAD_DPAD_LEFT;
     if (s.Gamepad.sThumbLY > 20000) b |= XINPUT_GAMEPAD_DPAD_UP;
@@ -440,7 +528,9 @@ static void poll() {
     if (down & XINPUT_GAMEPAD_A) confirm();
     if (down & XINPUT_GAMEPAD_B) back();
     if ((down & XINPUT_GAMEPAD_Y) && state == BROWSE && !games.empty()) go(DETAILS);
-    if (down & XINPUT_GAMEPAD_START) go(state == MENU ? BROWSE : MENU);
+    if ((down & XINPUT_GAMEPAD_START) && !games.empty() && (state == BROWSE || state == DETAILS || state == OPTIONS))
+        go(state == OPTIONS ? BROWSE : OPTIONS);
+    if ((down & 0x0400) && !editing) go(state == MENU ? BROWSE : MENU);
 }
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
@@ -454,7 +544,24 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         if (lp != at && at && hidden) { hidden = false; SetCursor(LoadCursor(0, IDC_ARROW)); }
         at = lp; return 0;
     }
+    case WM_CHAR:
+        if (!editing || (skipChar && wp == L'\r')) return 0;
+        if (wp == L'\r') commit();
+        else if (wp == 27) back();
+        else if (wp == 8) { if (!draft.empty()) draft.pop_back(); }
+        else if (wp == 22 && OpenClipboard(w)) {
+            if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) if (auto p = (const wchar_t*)GlobalLock(h)) {
+                for (; *p; p++) if (*p >= 32 && *p != L'"') draft += *p;
+                GlobalUnlock(h);
+            }
+            CloseClipboard();
+        } else if (wp >= 32) draft += (wchar_t)wp;
+        redraw(); return 0;
     case WM_KEYDOWN:
+        skipChar = false;
+        if (editing) return 0;
+        if (wp == VK_RETURN) skipChar = true;
+        if (wp == 'O' && state == BROWSE && !games.empty()) { go(OPTIONS); return 0; }
         if (wp == VK_LEFT) nav(-1, 0); else if (wp == VK_RIGHT) nav(1, 0);
         else if (wp == VK_UP) nav(0, -1); else if (wp == VK_DOWN) nav(0, 1);
         else if (wp == VK_RETURN) confirm();
@@ -474,6 +581,9 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int) {
     DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&dw);
     CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory, (void**)&wic);
     loadLibrary();
+    applyEdits();
+    if (HMODULE xi = LoadLibraryW(L"xinput1_4.dll"))
+        if (auto f = GetProcAddress(xi, (LPCSTR)100)) getPad = (PadFn)(void*)f;
     loadSettings();
     loadButtons(data() + L"buttons.txt");
     if (!games.empty()) accent = accentFor(0);
