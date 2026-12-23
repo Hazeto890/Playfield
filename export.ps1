@@ -1,6 +1,8 @@
 ﻿# Run in Playnite: Menu > Extensions > Interactive SDK PowerShell
 # Then:  . "C:\path\to\GameLauncher\export.ps1"
-$out = Join-Path $PSScriptRoot 'library.tsv'
+$data = Join-Path $PSScriptRoot 'data'
+New-Item -ItemType Directory -Force (Join-Path $data 'art') | Out-Null
+$out = Join-Path $data 'library.tsv'
 $api = $PlayniteApi
 $lines = foreach ($g in $api.Database.Games | Sort-Object Name) {
     if (-not $g.IsInstalled -or $g.Hidden -or -not ($g.Platforms.Name -match 'Windows')) { continue }
@@ -15,11 +17,19 @@ $lines = foreach ($g in $api.Database.Games | Sort-Object Name) {
         $dir = ''; $arg = ''
         $exe = if ($g.Source.Name -eq 'Steam') { "steam://rungameid/$($g.GameId)" } else { "playnite://playnite/start/$($g.Id)" }
     }
-    $art = foreach ($i in $g.CoverImage, $g.BackgroundImage) { if ($i -and $i -notmatch '^http') { $api.Database.GetFullFilePath($i) } else { '' } }
+    $art = foreach ($i in $g.CoverImage, $g.BackgroundImage) {
+        $src = if ($i -and $i -notmatch '^http') { $api.Database.GetFullFilePath($i) }
+        if ($src -and (Test-Path -LiteralPath $src)) {
+            $name = [IO.Path]::GetFileName($src)
+            Copy-Item -LiteralPath $src -Destination (Join-Path $data "art\$name") -Force
+            "art\$name"
+        } else { '' }
+    }
     $info = @($g.Developers.Name | Select-Object -First 1; $g.ReleaseDate.Year; ($g.Genres.Name -join ', ')) -ne $null -join '  •  '
     $desc = [Net.WebUtility]::HtmlDecode(("$($g.Description)" -replace '<[^>]+>', ' ')) -replace '\s+', ' '
-    $time = "Played {0}h {1}m" -f [math]::Floor($g.Playtime / 3600), [math]::Floor($g.Playtime % 3600 / 60)
-    (@($g.Name, $exe, $arg, $dir, $art[0], $art[1], $info, $desc, $time) | ForEach-Object { "$_" -replace '[\t\r\n]', ' ' }) -join "`t"
+    $time = [string]$g.Playtime
+    $last = if ($g.LastActivity) { [DateTimeOffset]::new($g.LastActivity).ToUnixTimeSeconds() } else { 0 }
+    (@($g.Name, $exe, $arg, $dir, $art[0], $art[1], $info, $desc, $time, $last) | ForEach-Object { "$_" -replace '[\t\r\n]', ' ' }) -join "`t"
 }
 $lines | Set-Content $out -Encoding UTF8
 "Exported $(@($lines).Count) games to $out"
