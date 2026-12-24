@@ -35,6 +35,17 @@ enum State { BROWSE, DETAILS, MENU, LAUNCHING, PLAYING, SETTINGS, OPTIONS, EDIT,
 static int bgMode = 1, bgHeight = 75, glow = 5, thick = 4, showLogo = 1;
 static ULONGLONG wideAt;
 static int spacing = 16;
+static int scCurve = 1, scMs = 200, bgStyle, bgCurve = 1, bgMs = 450, lgStyle, lgCurve = 1, lgMs = 250, mnCurve = 1, mnMs = 140, artMs = 180;
+static int btnW = 260, btnRound = 12, zone = -1, mirSel, mirAll, barStyle = 3, barH = 53, iconPct = 100, hintSize = 20, hintBold;
+static float selFrom, selTo, selP = 1, camFrom, camTo, camP = 1;
+static const wchar_t* curveNames[] = {L"Linear", L"Ease out", L"Ease in-out", L"Ease in", L"Overshoot"};
+static const wchar_t* bgNames[] = {L"Fade", L"Zoom fade"};
+static const wchar_t* logoNames[] = {L"Slide from left", L"Fade", L"Rise", L"Zoom"};
+static const wchar_t* barNames[] = {L"Transparent", L"Aero", L"Black", L"Dark transparent"};
+static float ease(int c, float t) {
+    float u = 1 - t;
+    return c == 1 ? 1 - u * u * u : c == 2 ? t * t * (3 - 2 * t) : c == 3 ? t * t * t : c == 4 ? 1 - 2.7f * u * u * u + 1.7f * u * u : t;
+}
 static bool full;
 static float descScroll;
 static int shadowDir = 2, shadowDist = 8, glowDir, glowDist = 6, selColor;
@@ -227,10 +238,30 @@ static float camTarget(float W) {
 }
 static void redraw() { InvalidateRect(win, 0, FALSE); }
 // Icon plus label; returns where the next hint starts.
+static void icon(Btn id, float x) {
+    float sc = iconPct / 100.f, cy = 1080 - barH / 2.f;
+    D2D1_MATRIX_3X2_F old; rt->GetTransform(&old);
+    rt->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, {x, cy}) * old);
+    drawButton(rt, dw, id, x, cy);
+    rt->SetTransform(old);
+}
 static float hint(float x, Btn id, const wchar_t* s) {
-    drawButton(rt, dw, id, x, 1045);
-    text(s, 20, false, 0xf5f5f5, {x + 50, 1031, x + 250, 1062});
-    return x + 80 + lstrlenW(s) * 11;
+    icon(id, x);
+    float tx = x + 40 * iconPct / 100.f + 10, cy = 1080 - barH / 2.f, w = lstrlenW(s) * hintSize * .6f;
+    text(s, (float)hintSize, hintBold != 0, 0xf5f5f5, {tx, cy - hintSize * .7f, tx + w + 60, cy + hintSize});
+    return tx + w + 28;
+}
+static void hintBar(float W) {
+    if (!barStyle) return;
+    ID2D1SolidColorBrush* b = 0; rt->CreateSolidColorBrush(D2D1::ColorF(0, barStyle == 2 ? 1.f : barStyle == 3 ? .55f : .35f), &b);
+    D2D1_RECT_F r = {0, 1080.f - barH, W, 1080};
+    auto blur = covers.find(850000 + sel);
+    if (barStyle == 1 && blur != covers.end() && blur->second) {
+        D2D1_SIZE_F z = blur->second->GetSize();
+        rt->DrawBitmap(blur->second, r, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1::RectF(0, z.height * .85f, z.width, z.height));
+    }
+    if (b) rt->FillRectangle(r, b);
+    drop(b);
 }
 static ULONGLONG unixNow() {
     FILETIME f; GetSystemTimeAsFileTime(&f);
@@ -272,8 +303,14 @@ static const Opt opts[] = {
     {L"Background fit",L"bgmode",&bgMode,0,2,1,2,modeNames}, {L"Background height %",L"bgheight",&bgHeight,40,100,5,2,0}, {L"Logo on main screen",L"logo",&showLogo,0,1,1,2,onNames}, {L"Logo size %",L"logosize",&logoSize,50,200,10,2,0},
     {L"Vertical cover max width",L"maxcover",&maxCover,200,1200,100,3,0}, {L"Horizontal cover max width",L"maxwide",&maxWide,460,1840,115,3,0}, {L"Background max width",L"maxbg",&maxBg,1280,3840,320,3,0},
     {L"Logo max width",L"maxlogo",&maxLogo,200,1600,100,3,0}, {L"Icon max width",L"maxicon",&maxIcon,64,512,64,3,0},
-    {L"SteamGridDB key (A to type)",L"sgdb:key",0,0,0,0,3,0}, {L"IGDB client ID (A to type)",L"igdb:id",0,0,0,0,3,0}, {L"IGDB client secret (A to type)",L"igdb:secret",0,0,0,0,3,0}};
-static const wchar_t* setTabs[] = {L"General", L"Covers", L"Background", L"Downloads"};
+    {L"SteamGridDB key (A to type)",L"sgdb:key",0,0,0,0,3,0}, {L"IGDB client ID (A to type)",L"igdb:id",0,0,0,0,3,0}, {L"IGDB client secret (A to type)",L"igdb:secret",0,0,0,0,3,0},
+    {L"Home button width",L"btnw",&btnW,150,600,10,4,0}, {L"Home button corner",L"btnround",&btnRound,0,30,2,4,0}, {L"Mirror on selected",L"mirrorsel",&mirSel,0,1,1,4,onNames}, {L"Mirror on other covers",L"mirrorall",&mirAll,0,1,1,4,onNames},
+    {L"Hint bar background",L"barstyle",&barStyle,0,3,1,4,barNames}, {L"Hint bar height",L"barheight",&barH,40,100,3,4,0}, {L"Hint icon size %",L"iconsize",&iconPct,60,180,10,4,0}, {L"Hint text size",L"hintsize",&hintSize,12,34,1,4,0}, {L"Hint text bold",L"hintbold",&hintBold,0,1,1,4,onNames},
+    {L"Scroll curve",L"sccurve",&scCurve,0,4,1,5,curveNames}, {L"Scroll time ms (0 = off)",L"scms",&scMs,0,800,20,5,0},
+    {L"Background style",L"bgstyle",&bgStyle,0,1,1,5,bgNames}, {L"Background curve",L"bgcurve",&bgCurve,0,4,1,5,curveNames}, {L"Background time ms",L"bgms",&bgMs,0,1500,50,5,0},
+    {L"Logo style",L"lgstyle",&lgStyle,0,3,1,5,logoNames}, {L"Logo curve",L"lgcurve",&lgCurve,0,4,1,5,curveNames}, {L"Logo time ms",L"lgms",&lgMs,0,1000,25,5,0},
+    {L"Menu curve",L"mncurve",&mnCurve,0,4,1,5,curveNames}, {L"Menu time ms",L"mnms",&mnMs,0,600,20,5,0}, {L"Wide cover fade ms",L"artms",&artMs,0,600,20,5,0}};
+static const wchar_t* setTabs[] = {L"General", L"Covers", L"Background", L"Downloads", L"Interface", L"Animation"};
 static int optStart() { int i = 0; while (opts[i].tab < stab) i++; return i; }
 static int optCount() { int n = 0; for (auto& o : opts) n += o.tab == stab; return n; }
 static void scanFolder(), chooseFolder(), addDialog(), openExeList(), removeGame(), openNew(const wstring&);
@@ -290,6 +327,9 @@ static void paint(RECT dirty) {
     if (!rt) return;
     float k = rc.bottom / 1080.f, W = rc.right / k;
     ID2D1SolidColorBrush* b = 0;
+    const float rawPage = page, rawTitle = titleT;
+    page = ease(mnCurve, page);
+    titleT = std::max(0.f, std::min(1.f, ease(lgCurve, titleT)));
     rt->BeginDraw();
     rt->SetTransform(D2D1::Matrix3x2F::Identity());
     rt->PushAxisAlignedClip(D2D1::RectF((float)dirty.left, (float)dirty.top, (float)dirty.right, (float)dirty.bottom), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -301,7 +341,7 @@ static void paint(RECT dirty) {
     if (games.empty()) text(L"No library.tsv found. Run export.ps1 in Playnite.", 32, false, 0xf5f5f5, {80, 80, W, 200});
     else {
         const Game& g = games[sel];
-        auto art = [&](ID2D1Bitmap* m, float alpha) {
+        auto art = [&](ID2D1Bitmap* m, float alpha, float zoom = 0) {
             if (!m) return;
             D2D1_SIZE_F z = m->GetSize();
             float hh = bgMode == 2 ? 1080 * bgHeight / 100.f : 1080;
@@ -311,10 +351,10 @@ static void paint(RECT dirty) {
                 float x = (z.width - cw) / 2, y = bgMode == 2 ? 0 : (z.height - ch) / 2;
                 src = {x, y, x + cw, y + ch};
             }
-            rt->DrawBitmap(m, D2D1::RectF(0, 0, W, hh), alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src);
+            rt->DrawBitmap(m, D2D1::RectF(-zoom, -zoom * .56f, W + zoom, hh + zoom * .56f), alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src);
         };
-        if (fade < 1) art(prevBg, 1);
-        art(bg, fade);
+        if (fade < 1) art(prevBg, 1, 0);
+        art(bg, std::min(1.f, ease(bgCurve, fade)), bgStyle ? (1 - ease(bgCurve, fade)) * 50 : 0);
         if (bgMode == 2 && bgHeight < 100) {
             float hh = 1080 * bgHeight / 100.f;
             ID2D1GradientStopCollection* st = 0; ID2D1LinearGradientBrush* gr = 0;
@@ -384,12 +424,10 @@ static void paint(RECT dirty) {
                     text(names[i], 18, false, 0xdddddd, {W - 450, y, W - 280, y + 28});
                     text(*vals[i], 18, true, accent, {W - 270, y, W - 30, y + 28});
                 }
-                box({0, 1027, W, 1080}, 0, .55f);
+                hintBar(W);
                 hint(40, Btn::Guide, L"Menu");
-                drawButton(rt, dw, Btn::A, W - 290, 1053);
-                text(L"Select", 20, false, 0xf5f5f5, {W - 240, 1039, W, 1070});
-                drawButton(rt, dw, Btn::B, W - 140, 1053);
-                text(L"Back", 20, false, 0xf5f5f5, {W - 90, 1039, W, 1070});
+                hint(W - 320 * std::max({1.f, iconPct / 100.f, hintSize / 20.f}), Btn::A, L"Select");
+                hint(W - 150 * std::max({1.f, iconPct / 100.f, hintSize / 20.f}), Btn::B, L"Back");
             }
         } else {
             const float step = (W - 160 + spacing) / columns, cw = step - spacing, ch = cw * tallRatio[tallAR], y = 920 - ch;
@@ -435,15 +473,37 @@ static void paint(RECT dirty) {
                 }
                 float mix = wide ? std::max(0.f, std::min(1.f, (r.right - r.left - cw) / wide)) : 0;
                 if (!paintArt(gi, r, 1)) { b->SetColor(D2D1::ColorF(0x262626)); rt->FillRoundedRectangle(rr, b); text(games[gi].f[0], 20, true, 0xf5f5f5, r); }
-                if (mix > 0) paintArt(100000 + gi, r, mix * (gi == sel ? std::min(1.f, (GetTickCount64() - wideAt) / 180.f) : 1.f));
+                if (mix > 0) paintArt(100000 + gi, r, mix * (gi == sel ? std::min(1.f, (GetTickCount64() - wideAt) / std::max(1.f, (float)artMs)) : 1.f));
             };
-            for (int i = first; i < last; i++) cover(i, place(i));
+            auto mirror = [&](int i, D2D1_RECT_F r) {
+                if (i == pos ? !mirSel : !mirAll) return;
+                int gi = looping ? wrap(i) : i; ID2D1BitmapBrush* bb = 0;
+                if (gi >= n) return;
+                int key = i == pos && horizontal && covers.count(100000 + gi) && covers[100000 + gi] ? 100000 + gi : gi;
+                if (!covers.count(key) || !covers[key] || FAILED(rt->CreateBitmapBrush(covers[key], &bb))) return;
+                D2D1_SIZE_F z = covers[key]->GetSize();
+                float m = std::max((r.right - r.left) / z.width, (r.bottom - r.top) / z.height), top = r.bottom + 6;
+                bb->SetTransform(D2D1::Matrix3x2F::Scale(m, -m) * D2D1::Matrix3x2F::Translation((r.left + r.right - z.width * m) / 2, top + z.height * m));
+                for (int q = 0; q < 8; q++) {
+                    bb->SetOpacity(.32f * (8 - q) / 8);
+                    rt->FillRectangle({r.left, top + q * 11.f, r.right, top + (q + 1) * 11.f}, bb);
+                }
+                drop(bb);
+            };
+            for (int i = first; i < last; i++) { cover(i, place(i)); mirror(i, place(i)); }
             D2D1_RECT_F r = place(pos);
             float rad = (float)corner;
             auto ring = [&](float out, float width, UINT32 c, float a) {
                 b->SetColor(D2D1::ColorF(c, a));
                 rt->DrawRoundedRectangle({{r.left - out, r.top - out, r.right + out, r.bottom + out}, rad ? rad + out : 0, rad ? rad + out : 0}, b, width);
             };
+            const D2D1_RECT_F cr = r;
+            D2D1_RECT_F play_ = {80, y - 104, 80.f + btnW, y - 44}, gear = {96.f + btnW, y - 104, 156.f + btnW, y - 44};
+            b->SetColor(D2D1::ColorF(accent)); rt->FillRoundedRectangle({play_, (float)btnRound, (float)btnRound}, b);
+            text(L"\u25B6  Play", 26, true, 0xffffff, {play_.left + btnW / 2.f - 55, play_.top + 12, play_.right, play_.bottom});
+            b->SetColor(D2D1::ColorF(zone == 1 ? accent : 0x555555, zone == 1 ? 1.f : .7f)); rt->FillRoundedRectangle({gear, (float)btnRound, (float)btnRound}, b);
+            text(L"\u2699", 32, true, 0xffffff, {gear.left + 15, gear.top + 8, gear.right, gear.bottom});
+            if (zone >= 0) { r = zone ? gear : play_; rad = (float)btnRound; }
             float gx = glowDir ? std::cos((glowDir - 1) * .7854f) * glowDist : 0, gy = glowDir ? std::sin((glowDir - 1) * .7854f) * glowDist : 0;
             for (int i = 0; i < 8 && glow; i++) {
                 float out = thick / 2.f + i * (1.f + glowDist / 12.f), a = glow * .016f * (8 - i) / 8;
@@ -452,23 +512,25 @@ static void paint(RECT dirty) {
             }
             const UINT32 sc[] = {0xffffff, accent, 0x000000, 0xe3c04f};
             ring(thick / 2.f + 1, (float)thick, sc[selColor], 1);
-            float ly = y - 90;                     // logo and genre above the row, on the left
+            float ly = y - 170;                     // logo and genre above the row, on the left
             auto lg = covers.find(200000 + sel);
             if (showLogo && lg != covers.end() && lg->second) {
                 D2D1_SIZE_F z = lg->second->GetSize();
                 float ls = logoSize / 100.f, hh = ls * std::min(160.f, 460 * z.height / z.width), ww = hh * z.width / z.height;
-                float in = 1 - (1 - titleT) * (1 - titleT), lx = 80 - (1 - in) * 60;
-                rt->DrawBitmap(lg->second, D2D1::RectF(lx, ly - hh, lx + ww, ly), in);
+                float in = titleT, rest = 1 - ease(lgCurve, rawTitle), lx = 80 - (lgStyle == 0 ? rest * 60 : 0), by = ly + (lgStyle == 2 ? rest * 40 : 0);
+                if (lgStyle == 3) { ww *= 1 - rest * .2f; hh *= 1 - rest * .2f; }
+                rt->DrawBitmap(lg->second, D2D1::RectF(lx, by - hh, lx + ww, by), in);
             } else if (!showLogo || g.f[20].empty()) text(g.f[0], 56, true, 0xf5f5f5, {80, ly - 76, W - 80, ly}, titleT);
             text(g.f[11], 22, true, accent, {80, ly + 10, W - 80, ly + 45}, titleT);
-            float x = r.left + 12;
+            float x = cr.left + 12;
             text(g.f[0], 20, true, 0xf5f5f5, {x - 12, y + ch + 28, x + 420, y + ch + 60}, titleT);
             text(played(sel), 16, false, 0xbbbbbb, {x - 12, y + ch + 56, x + 420, y + ch + 80}, titleT);
+            hintBar(W);
             hint(80, Btn::Guide, L"Menu");
-            float h = hint(W - 660, Btn::X, L"Play");
+            float h = hint(W - 660 * std::max({1.f, iconPct / 100.f, hintSize / 20.f}), Btn::X, L"Play");
             h = hint(h, Btn::A, L"Details");
-            drawButton(rt, dw, Btn::LB, h, 1045);
-            h = hint(h + 46, Btn::RB, L"Jump");
+            icon(Btn::LB, h);
+            h = hint(h + 40 * iconPct / 100.f + 6, Btn::RB, L"Jump");
             hint(h, Btn::Menu, L"Options");
         }
     }
@@ -585,12 +647,12 @@ static void paint(RECT dirty) {
         box({0, 0, W, 1080}, 0x1c1c1c, .97f);
         text(L"Settings", 36, true, 0xf5f5f5, {80, 30, W - 200, 90});
         drawButton(rt, dw, Btn::LB, 80, 130);
-        for (int i = 0; i < 4; i++) {
-            float x = 140 + i * 200.f;
+        for (int i = 0; i < 6; i++) {
+            float x = 140 + i * 190.f;
             if (i == stab) box({x, 154, x + 170, 158}, accent, 1);
             text(setTabs[i], 28, i == stab, i == stab ? accent : 0xbbbbbb, {x, 112, x + 190, 150});
         }
-        drawButton(rt, dw, Btn::RB, 950, 130);
+        drawButton(rt, dw, Btn::RB, 1290, 130);
         for (int i = 0; i < optCount(); i++) {
             const Opt& o = opts[optStart() + i];
             float y = 180 + i * 54.f;
@@ -607,6 +669,7 @@ static void paint(RECT dirty) {
     }
     if (state != LAUNCHING) text(clock, 30, true, 0xf5f5f5, {W - 150, 36, W, 90});
     drop(b);
+    page = rawPage; titleT = rawTitle;
     rt->PopAxisAlignedClip();
     if (rt->EndDraw() == (HRESULT)D2DERR_RECREATE_TARGET) freeArt();
 }
@@ -816,9 +879,13 @@ static wstring keySaved(const wchar_t* k) {
     return *v ? L"saved" : L"not set";
 }
 static void setTab(int d) { if (editing) return;
-    if (state == SETTINGS) { stab = (stab + d + 4) % 4; item = 0; redraw(); return; }
+    if (state == SETTINGS) { stab = (stab + d + 6) % 6; item = 0; redraw(); return; }
     if (state != EDIT || editing || popup >= 0) return; tab = (tab + d + 4) % 4; item = 0; grab = false; if (tab == 3) readHsv(); redraw(); }
 static void nav(int dx, int dy) {
+    if (state == BROWSE) {
+        if (dy) { zone = dy < 0 ? 0 : -1; redraw(); return; }
+        if (zone >= 0) { zone = dx > 0; redraw(); return; }
+    }
     if (state == SETTINGS && editing) return;
     if (state == DETAILS) {
         if (dx) item = (item + dx + 3) % 3; else descScroll = std::max(0.f, descScroll + dy * 40);
@@ -875,7 +942,9 @@ static void confirm() {
         return; }
     if (state == SCRAPE) { scrapeConfirm(); return; }
     if (games.empty()) return;
-    if (state == BROWSE) go(DETAILS);
+    if (state == BROWSE && zone == 0) play();
+    else if (state == BROWSE && zone == 1) go(OPTIONS);
+    else if (state == BROWSE) go(DETAILS);
     else if (state == DETAILS) play();
     else if (state == OPTIONS) {
         if (removeAsk) { bool yes = item == 1; removeAsk = false; if (yes) removeGame(); go(BROWSE); }
@@ -977,7 +1046,7 @@ static void poll() {
                 }
                 return false; }()) {}
             else if ((state == DETAILS || (state == BROWSE && showLogo)) && !covers.count(200000 + sel) && !games[sel].f[20].empty()) request(200000 + sel, games[sel].f[20], (UINT)(560 * k), 0);
-            else if (state == DETAILS && !covers.count(850000 + sel) && !games[sel].f[5].empty()) request(850000 + sel, games[sel].f[5], 48, 27);
+            else if ((state == DETAILS || barStyle == 1) && !covers.count(850000 + sel) && !games[sel].f[5].empty()) request(850000 + sel, games[sel].f[5], 48, 27);
             else for (int o = 0; o <= 2 * columns + 8; o++) {  // visible first, then neighbours
                 int m = columns + 2, i = (int)c + (o < m ? o : o % 2 ? (o - m + 1) / 2 + m - 1 : -(o - m + 2) / 2);
                 if (looping) i = wrap(i);
@@ -999,18 +1068,23 @@ static void poll() {
         bool whole = fade < 1 || page < 1;
         if (GetTickCount64() - wideAt < 200) row = true;
         animating = row || whole;
-        float a = 1 - std::exp(-dt / 55.f);
-        selX = std::abs(x - selX) > .003f ? selX + (x - selX) * a : x;
-        cam = std::abs(c - cam) > .003f ? cam + (c - cam) * a : c;
-        titleT = std::min(1.f, titleT + dt / 220);
+        auto tween = [&](float& v, float target, float& from, float& to, float& p) {
+            if (target != to) { from = v; to = target; p = 0; }
+            if (std::abs(v - target) <= .003f && p >= 1) { v = target; return; }
+            p = scMs ? std::min(1.f, p + dt / scMs) : 1;
+            v = from + (to - from) * ease(scCurve, p);
+        };
+        tween(selX, x, selFrom, selTo, selP);
+        tween(cam, c, camFrom, camTo, camP);
+        titleT = lgMs ? std::min(1.f, titleT + dt / lgMs) : 1;
         if (whole && now - fullAt >= 30) {
             float step = (float)std::min<ULONGLONG>(50, now - fullAt); fullAt = now;
-            fade = std::min(1.f, fade + step / 450); page = std::min(1.f, page + step / 120);
+            fade = bgMs ? std::min(1.f, fade + step / bgMs) : 1; page = mnMs ? std::min(1.f, page + step / mnMs) : 1;
             redraw();
         } else if (row && state == BROWSE) {
             float top = 920 - ((W - 160 + spacing) / columns - spacing) * tallRatio[tallAR] - 30;
             if (titleT < 1) top = std::min(top, top - 340);
-            RECT band{0, (LONG)(std::max(0.f, top) * k), rc.right, (LONG)(1005 * k) + 1};
+            RECT band{0, (LONG)(std::max(0.f, top) * k), rc.right, (LONG)(1028 * k) + 1};
             InvalidateRect(win, &band, FALSE);
         }
     }
