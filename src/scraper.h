@@ -25,26 +25,49 @@ static J json(const wchar_t*& p, int depth = 0) {
     else while (*p && !wcschr(L" \t\r\n,:]}", *p)) j.s += *p++;
     return j;
 }
-static std::string http(const wstring& url, const wstring& header = L"") {
+static wstring ask(const wchar_t* file, const wchar_t* sec, const wchar_t* key) {
+    wchar_t v[256]; GetPrivateProfileStringW(sec, key, L"", v, 256, (data() + file).c_str()); return v;
+}
+static std::string http(const wstring& url, const wstring& header = L"", const char* post = 0) {
     URL_COMPONENTS u{sizeof u}; wchar_t host[256], path[2048];
     u.lpszHostName = host; u.dwHostNameLength = 256; u.lpszUrlPath = path; u.dwUrlPathLength = 2048;
     wchar_t extra[1024]; u.lpszExtraInfo = extra; u.dwExtraInfoLength = 1024;
     std::string out;
     if (!WinHttpCrackUrl(url.c_str(), 0, 0, &u)) return out;
-    HINTERNET s = WinHttpOpen(L"GameLauncher", 0, 0, 0, 0), c = s ? WinHttpConnect(s, host, u.nPort, 0) : 0;
-    HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", (wstring(path) + extra).c_str(), 0, 0, 0, WINHTTP_FLAG_SECURE) : 0;
-    if (r && WinHttpSendRequest(r, header.empty() ? 0 : header.c_str(), (DWORD)-1, 0, 0, 0, 0) && WinHttpReceiveResponse(r, 0)) {
+    // Hidden setting: data\settings.ini [proxy]. A set proxy is never bypassed on failure.
+    wstring h = host, proxy;
+    if (h.find(L"steamgriddb") != wstring::npos) proxy = ask(L"settings.ini", L"proxy", L"steamgrid");
+    if (h.find(L"igdb") != wstring::npos || h.find(L"twitch") != wstring::npos) proxy = ask(L"settings.ini", L"proxy", L"igdb");
+    HINTERNET s = WinHttpOpen(L"GameLauncher", proxy.empty() ? WINHTTP_ACCESS_TYPE_DEFAULT_PROXY : WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+                              proxy.empty() ? WINHTTP_NO_PROXY_NAME : proxy.c_str(), WINHTTP_NO_PROXY_BYPASS, 0), c = s ? WinHttpConnect(s, host, u.nPort, 0) : 0;
+    HINTERNET r = c ? WinHttpOpenRequest(c, post ? L"POST" : L"GET", (wstring(path) + extra).c_str(), 0, 0, 0, WINHTTP_FLAG_SECURE) : 0;
+    if (r && WinHttpSendRequest(r, header.empty() ? 0 : header.c_str(), header.empty() ? 0 : (DWORD)-1, (LPVOID)post, post ? (DWORD)strlen(post) : 0, post ? (DWORD)strlen(post) : 0, 0) && WinHttpReceiveResponse(r, 0)) {
         char buf[16384]; DWORD n = 0;
         while (WinHttpReadData(r, buf, sizeof buf, &n) && n) out.append(buf, n);
     }
     if (r) WinHttpCloseHandle(r); if (c) WinHttpCloseHandle(c); if (s) WinHttpCloseHandle(s);
     return out;
 }
-static J getJson(const wstring& url, const wstring& header = L"") {
-    std::string t = http(url, header);
+static J parseText(const std::string& t) {
     wstring w(MultiByteToWideChar(CP_UTF8, 0, t.data(), (int)t.size(), 0, 0), 0);
     MultiByteToWideChar(CP_UTF8, 0, t.data(), (int)t.size(), &w[0], (int)w.size());
     const wchar_t* p = w.c_str(); return json(p);
+}
+static J getJson(const wstring& url, const wstring& header = L"") { return parseText(http(url, header)); }
+static bool hasIgdb() { return !ask(L"keys.ini", L"igdb", L"id").empty() && !ask(L"keys.ini", L"igdb", L"secret").empty(); }
+static J igdb(const std::string& query) {
+    wstring id = ask(L"keys.ini", L"igdb", L"id");
+    J t = parseText(http(L"https://id.twitch.tv/oauth2/token?grant_type=client_credentials&client_id=" + id +
+                         L"&client_secret=" + ask(L"keys.ini", L"igdb", L"secret"), L"", ""));
+    wstring token = t[L"access_token"].s;
+    if (token.empty()) return J();
+    return parseText(http(L"https://api.igdb.com/v4/games", L"Client-ID: " + id + L"\r\nAuthorization: Bearer " + token, query.c_str()));
+}
+static J igdbSearch(const wstring& name) {
+    std::string u(WideCharToMultiByte(CP_UTF8, 0, name.c_str(), (int)name.size(), 0, 0, 0, 0), 0);
+    WideCharToMultiByte(CP_UTF8, 0, name.c_str(), (int)name.size(), &u[0], (int)u.size(), 0, 0);
+    u.erase(std::remove(u.begin(), u.end(), '"'), u.end()); u.erase(std::remove(u.begin(), u.end(), '\\'), u.end());
+    return igdb("search \"" + u + "\"; fields name; limit 15;");
 }
 static bool save(const wstring& url, const wstring& file) {
     std::string t = http(url); if (t.empty()) return false;
@@ -80,7 +103,7 @@ static std::vector<std::pair<wstring, wstring>> hits;   // SteamGridDB id, name
 static std::vector<Art> arts;
 static wstring keyword, status;
 static int hit, section = 1, filter, pageAt, scrapeGen, listId;
-static const wchar_t* sections[] = {L"Details (Steam)", L"Cover", L"Background", L"Logo", L"Icon"};
+static const wchar_t* sections[] = {L"Details", L"Cover", L"Background", L"Logo", L"Icon"};
 static const wchar_t* filters[] = {L"All", L"Vertical", L"Horizontal"};
 static wstring sgdbKey() { wchar_t v[128]; GetPrivateProfileStringW(L"sgdb", L"key", L"", v, 128, (data() + L"keys.ini").c_str()); return v; }
 static wstring urlText(const wstring& s) {
@@ -144,12 +167,29 @@ static void loadArt() {
             J d = steamDetails(steamId(name));
             for (auto& x : d[L"screenshots"].a) list.push_back({x[L"path_full"].s, x[L"path_thumbnail"].s, L"Steam 1920 x 1080", L"", true});
         }
+        if (sec == 2 && hasIgdb()) {
+            J m = igdbSearch(name);
+            J r = m.a.empty() ? J() : igdb("fields artworks.image_id,screenshots.image_id; where id = " + std::to_string(_wtoi(m.a[0][L"id"].s.c_str())) + ";");
+            if (!r.a.empty()) for (auto key : {L"artworks", L"screenshots"}) for (auto& x : r.a[0][key].a) {
+                wstring base = L"https://images.igdb.com/igdb/image/upload/", file = x[L"image_id"].s + L".jpg";
+                list.push_back({base + L"t_1080p/" + file, base + L"t_screenshot_med/" + file, L"IGDB up to 1080p", L"", true});
+            }
+        }
         return [=] { arts = list; if (list.empty()) status = L"No images (check the key or filter)"; else { status = std::to_wstring(list.size()) + L" images"; thumbs(); } };
     });
 }
 static void search() {
     hits.clear(); arts.clear(); hit = 0; clearThumbs();
-    wstring q = urlText(keyword), auth = L"Authorization: Bearer " + sgdbKey(); bool steam = !section;
+    wstring q = urlText(keyword), auth = L"Authorization: Bearer " + sgdbKey(), name = keyword; bool steam = !section;
+    if (steam && hasIgdb()) {
+        net([=] {
+            J r = igdbSearch(name);
+            std::vector<std::pair<wstring, wstring>> list;
+            for (auto& x : r.a) list.push_back({x[L"id"].s, x[L"name"].s});
+            return [=] { hits = list; if (list.empty()) status = L"IGDB: nothing found (check keys or proxy)"; };
+        });
+        return;
+    }
     net([=] {
         J r = getJson(steam ? L"https://store.steampowered.com/api/storesearch/?cc=us&l=en&term=" + q
                             : L"https://www.steamgriddb.com/api/v2/search/autocomplete/" + q, steam ? L"" : auth);
@@ -158,7 +198,31 @@ static void search() {
         return [=] { hits = list; if (list.empty()) status = L"Nothing found"; else if (!steam) loadArt(); };
     });
 }
+// First match from whichever details source is in use.
+static wstring detailsId(const wstring& name) {
+    if (!hasIgdb()) return steamId(name);
+    J r = igdbSearch(name); return r.a.empty() ? L"" : r.a[0][L"id"].s;
+}
 static std::vector<std::pair<int, wstring>> detailsOf(const wstring& id) {
+    if (hasIgdb()) {
+        J r = igdb("fields summary,genres.name,platforms.name,first_release_date,involved_companies.developer,involved_companies.publisher,involved_companies.company.name; where id = " +
+                   std::to_string(_wtoi(id.c_str())) + ";");
+        J g = r.a.empty() ? J() : r.a[0];
+        auto add = [](wstring& to, const wstring& v) { to += (to.empty() ? L"" : L", ") + v; };
+        wstring genres, platforms, dev, pub, date;
+        for (auto& x : g[L"genres"].a) add(genres, x[L"name"].s);
+        for (auto& x : g[L"platforms"].a) add(platforms, x[L"name"].s);
+        for (auto& x : g[L"involved_companies"].a) {
+            if (x[L"developer"].s == L"true") add(dev, x[L"company"][L"name"].s);
+            if (x[L"publisher"].s == L"true") add(pub, x[L"company"][L"name"].s);
+        }
+        if (!g[L"first_release_date"].s.empty()) {
+            ULONGLONG t = (_wtoi64(g[L"first_release_date"].s.c_str()) + 11644473600LL) * 10000000ULL;
+            FILETIME f{(DWORD)t, (DWORD)(t >> 32)}; SYSTEMTIME s; wchar_t d[16];
+            if (FileTimeToSystemTime(&f, &s)) { wsprintfW(d, L"%04d-%02d-%02d", s.wYear, s.wMonth, s.wDay); date = d; }
+        }
+        return {{7, g[L"summary"].s}, {10, platforms}, {11, genres}, {12, dev}, {13, pub}, {14, date}};
+    }
     J d = steamDetails(id);
     auto join = [](const J& l, const wchar_t* k) { wstring r; for (auto& x : l.a) r += (r.empty() ? L"" : L", ") + (k ? x[k].s : x.s); return r; };
     return {{7, d[L"short_description"].s}, {11, join(d[L"genres"], L"description")},
@@ -177,7 +241,7 @@ static void autoDownload(int game, wstring name) {
     wstring rel = L"art\\" + folderName(game) + L"\\", root = data(), auth = L"Authorization: Bearer " + sgdbKey();
     std::thread([=, to = win] {
         std::vector<std::pair<int, wstring>> v;
-        wstring sid = steamId(name); if (!sid.empty()) v = detailsOf(sid);
+        wstring sid = detailsId(name); if (!sid.empty()) v = detailsOf(sid);
         J r = getJson(L"https://www.steamgriddb.com/api/v2/search/autocomplete/" + urlText(name), auth);
         if (!r[L"data"].a.empty()) {
             wstring id = r[L"data"].a[0][L"id"].s, stamp = std::to_wstring(GetTickCount64());
