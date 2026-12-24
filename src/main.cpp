@@ -50,6 +50,7 @@ static std::map<int, wstring> srcSize;
 static const wchar_t* detailNames[] = {L"Auto", L"IGDB", L"Steam"};
 static const wchar_t* srcNames[] = {L"SteamGridDB", L"Steam", L"IGDB"};
 static const wchar_t* resNames[] = {L"Highest", L"Closest to max width", L"Smallest"};
+static const wchar_t* motionNames[] = {L"Classic", L"Custom curve"};
 static const wchar_t* partNames[] = {L"Details", L"Vertical cover", L"Horizontal cover", L"Background", L"Logo", L"Icon"};
 static const wchar_t* scopeNames[] = {L"All games", L"Games missing art", L"Selected game", L"Choose games"};
 static int editCurve = -1, point, growMs = 250, shrinkMs = 250, srcArt, hideLeft, hintCaps, hintShadow;
@@ -110,6 +111,7 @@ static int item;
 static ID2D1Bitmap *prevBg, *blurBg, *prevBlur, *mask;
 static int maskKey = -1, leftShade = 50, imgMs = 220, resP[6] = {0, 1, 1, 1, 1, 1};
 static float ip = 1;
+static int scMode, defCurves[7][4];
 static int oldSel, dir = 1, gen;
 static float titleT = 1, pop = 1;
 static bool busy, animating;
@@ -313,21 +315,23 @@ static void drawBlur(float W, D2D1_RECT_F clip) {
     if (blurBg) { bgRects(blurBg, W, src, dst); rt->DrawBitmap(blurBg, dst, std::min(1.f, ease(1, fade)), D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src); }
     rt->PopAxisAlignedClip();
 }
+static void aeroTop(float W) {
+    if (barStyle != 1) return;
+    float top = 1080.f - barH;
+    ID2D1GradientStopCollection* st = 0; ID2D1LinearGradientBrush* gr = 0; ID2D1SolidColorBrush* b = 0;
+    D2D1_GRADIENT_STOP stops[2] = {{0, D2D1::ColorF(1, 1, 1, .14f)}, {1, D2D1::ColorF(1, 1, 1, 0)}};
+    if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &st)) &&
+        SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({0, top}, {0, top + barH / 2.f}), st, &gr)))
+        rt->FillRectangle({0, top, W, top + barH / 2.f}, gr);
+    if (SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, .28f), &b))) rt->FillRectangle({0, top, W, top + 1}, b);
+    drop(gr); drop(st); drop(b);
+}
 static void hintBar(float W) {
     if (!barStyle) return;
     ID2D1SolidColorBrush* b = 0; rt->CreateSolidColorBrush(D2D1::ColorF(0, barStyle == 2 ? 1.f : barStyle == 3 ? .55f : .35f), &b);
     D2D1_RECT_F r = {0, 1080.f - barH, W, 1080};
     if (barStyle == 1) drawBlur(W, r);
     if (b) rt->FillRectangle(r, b);
-    if (barStyle == 1 && b) {
-        ID2D1GradientStopCollection* st = 0; ID2D1LinearGradientBrush* gr = 0;
-        D2D1_GRADIENT_STOP stops[2] = {{0, D2D1::ColorF(1, 1, 1, .14f)}, {1, D2D1::ColorF(1, 1, 1, 0)}};
-        if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &st)) &&
-            SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({0, r.top}, {0, r.top + barH / 2.f}), st, &gr)))
-            rt->FillRectangle({0, r.top, W, r.top + barH / 2.f}, gr);
-        drop(gr); drop(st);
-        b->SetColor(D2D1::ColorF(1, 1, 1, .28f)); rt->FillRectangle({0, r.top, W, r.top + 1}, b);
-    }
     drop(b);
 }
 static ULONGLONG unixNow() {
@@ -399,12 +403,13 @@ static const Opt opts[] = {
     {L"Bold",L"hintbold",&hintBold,0,1,1,5,onNames},
     {L"All caps",L"hintcaps",&hintCaps,0,1,1,5,onNames},
     {L"Text shadow",L"hintshadow",&hintShadow,0,1,1,5,onNames},
-    {L"Scroll: curve (A to edit)",L"c0",0,0,0,0,6,0},
+    {L"Reset animations to default (A)",L"reset",0,0,0,0,6,0},
+    {L"Scroll: motion",L"scmode",&scMode,0,1,1,6,motionNames}, {L"Scroll: curve (A, custom motion)",L"c0",0,0,0,0,6,0},
     {L"Scroll: time ms",L"scms",&scMs,0,800,10,6,0},
-    {L"Cover widen: curve",L"c4",0,0,0,0,6,0},
-    {L"Cover widen: time ms",L"growms",&growMs,0,800,10,6,0},
-    {L"Cover shrink: curve",L"c5",0,0,0,0,6,0},
-    {L"Cover shrink: time ms",L"shrinkms",&shrinkMs,0,800,10,6,0},
+    
+    
+    
+    
     {L"Cover picture: curve",L"c6",0,0,0,0,6,0}, {L"Cover picture: time ms",L"imgms",&imgMs,0,800,10,6,0},
     {L"Background: curve",L"c1",0,0,0,0,6,0},
     {L"Background: time ms",L"bgms",&bgMs,0,1500,50,6,0},
@@ -541,6 +546,7 @@ static void paint(RECT dirty) {
                     text(*vals[i], 18, true, accent, {W - 270, y, W - 30, y + 28});
                 }
                 hintBar(W);
+                aeroTop(W);
                 hint(40, Btn::Guide, L"Menu");
                 hint(W - 320 * std::max({1.f, iconPct / 100.f, hintSize / 20.f}), Btn::A, L"Select");
                 hint(W - 150 * std::max({1.f, iconPct / 100.f, hintSize / 20.f}), Btn::B, L"Back");
@@ -567,13 +573,12 @@ static void paint(RECT dirty) {
             if (!looping) { first = std::max(0, first); last = std::min(n, last); }
             const float wide = horizontal ? ch * wideRatio[wideAR] - cw : 0;
             auto growOf = [&](int i) { return i == wCur ? ease(4, gp) : i == wOld ? 1 - ease(5, sp) : 0.f; };
-            const float lead = wide * std::max(0.f, std::min(1.f, pos - selX));
+            auto snap = [&](float v) { return std::floor(v * k + .5f) / k; };
             auto place = [&](int i) {
-                float x = 80 + (pos - cam) * step + lead + (i - pos) * step;
-                for (int j = pos; j < i; j++) x += wide * growOf(j);
-                for (int j = i; j < pos; j++) x -= wide * growOf(j);
-                x = std::floor(x * k + .5f) / k;
-                return D2D1::RectF(x, y, x + cw + wide * growOf(i), y + ch);
+                float d = i - selX;
+                float x = 80 + (i - cam) * step + wide * std::max(0.f, std::min(1.f, d));
+                float x2 = x + cw + wide * std::max(0.f, 1 - std::abs(d));
+                return D2D1::RectF(snap(x), y, snap(x2), y + ch);    // both edges snapped: no jitter
             };
             auto paintArt = [&](int key, D2D1_RECT_F r, float alpha) {
                 ID2D1BitmapBrush* bb = 0;
@@ -660,6 +665,7 @@ static void paint(RECT dirty) {
             float x = cr.left + 12;
             text(g.f[0], 20, true, 0xf5f5f5, {x - 12, y + ch + 28, x + 420, y + ch + 60}, titleT);
             text(played(sel), 16, false, 0xbbbbbb, {x - 12, y + ch + 56, x + 420, y + ch + 80}, titleT);
+            aeroTop(W);
             hint(80, Btn::Guide, L"Menu");
             float h = hint(W - 660 * std::max({1.f, iconPct / 100.f, hintSize / 20.f}), Btn::X, L"Play");
             h = hint(h, Btn::A, L"Details");
@@ -803,7 +809,7 @@ static void paint(RECT dirty) {
         for (int i = 0; i < optCount(); i++) {
             const Opt& o = opts[optStart() + i];
             float y = 170 + i * (optCount() > 15 ? 48.f : 54.f);
-            wstring v = !o.v && o.key && o.key[0] == L'c' ? wstring(curveNames[o.key[1] - L'0']) + L" curve" : !o.v && o.key ? (editing && i == item ? wstring(draft.size(), L'*') + L"_" : keySaved(o.key)) : !o.v ? folderSetting() : o.names ? wstring(o.names[*o.v]) : std::to_wstring(*o.v);
+            wstring v = !o.v && o.key && o.key[0] == L'r' ? wstring(L"Press A") : !o.v && o.key && o.key[0] == L'c' ? wstring(curveNames[o.key[1] - L'0']) + L" curve" : !o.v && o.key ? (editing && i == item ? wstring(draft.size(), L'*') + L"_" : keySaved(o.key)) : !o.v ? folderSetting() : o.names ? wstring(o.names[*o.v]) : std::to_wstring(*o.v);
             text(o.label, 22, false, 0xbbbbbb, {80, y + 8, 480, y + 48});
             box({500, y, W - 80, y + 44}, i == item ? accent : 0x2b2b2b, 1);
             text(o.v ? L"<  " + v + L"  >" : v, 22, false, i == item ? 0x141414 : 0xf5f5f5, {516, y + 8, W - 96, y + 44});
@@ -1057,6 +1063,13 @@ static void presetCurve() {
     static int n; n = (n + 1) % 5;
     std::copy(presetPts[n], presetPts[n] + 4, curves[editCurve]); saveCurve(editCurve); redraw();
 }
+static void resetAnimations() {
+    scMode = bgStyle = lgStyle = 0; scMs = 250; imgMs = 220; bgMs = 450; lgMs = 250; mnMs = 140;
+    for (auto& o : opts) if (o.tab == 6 && o.v) WritePrivateProfileStringW(L"ui", o.key, std::to_wstring(*o.v).c_str(), ini().c_str());
+    std::copy(&defCurves[0][0], &defCurves[0][0] + 28, &curves[0][0]);
+    for (int i = 0; i < 7; i++) saveCurve(i);
+    redraw();
+}
 static void setTab(int d) { if (editCurve >= 0) { point = !point; redraw(); return; } if (editing) return;
     if (state == SETTINGS) { stab = (stab + d + 9) % 9; item = 0; redraw(); return; }
     if (state != EDIT || editing || popup >= 0) return; tab = (tab + d + 4) % 4; item = 0; grab = false; if (tab == 3) readHsv(); redraw(); }
@@ -1128,6 +1141,7 @@ static void startUpdate() {
     }
     go(BROWSE);
 }
+static void resetAnimations();
 static void confirm() {
     if (state == UPDATE) {
         if (pickGames) marked[item] = !marked[item];
@@ -1138,7 +1152,8 @@ static void confirm() {
     }
     if (state == DETAILS) { if (item == 0) play(); else if (item == 1) { full = !full; redraw(); } else go(OPTIONS); return; }
     if (state == SETTINGS) { const Opt& o = opts[optStart() + item];
-        if (!o.v && o.key && o.key[0] == L'c') { editCurve = o.key[1] - L'0'; point = 0; redraw(); }
+        if (!o.v && o.key && o.key[0] == L'r') resetAnimations();
+        else if (!o.v && o.key && o.key[0] == L'c') { editCurve = o.key[1] - L'0'; point = 0; redraw(); }
         else if (editing) commit(); else if (!o.v && o.key) { draft = L""; editing = true; redraw(); } else if (!o.v) chooseFolder();
         return; }
     if (state == SCRAPE) { scrapeConfirm(); return; }
@@ -1270,14 +1285,18 @@ static void poll() {
         bool whole = fade < 1 || page < 1;
         if (GetTickCount64() - wideAt < 200) row = true;
         animating = row || whole;
-        auto tween = [&](float& v, float target, float& from, float& to, float& p) {
-            if (target != to) { from = v; to = target; p = 0; }
-            if (std::abs(v - target) <= .003f && p >= 1) { v = target; return; }
-            p = scMs ? std::min(1.f, p + dt / scMs) : 1;
-            v = from + (to - from) * ease(scCurve, p);
-        };
-        tween(selX, x, selFrom, selTo, selP);
-        tween(cam, c, camFrom, camTo, camP);
+        if (!scMode) {
+            float a = scMs ? 1 - std::exp(-dt / (scMs * .22f)) : 1;    // 250 ms = the original feel
+            selX = std::abs(x - selX) > .003f ? selX + (x - selX) * a : x;
+            cam = std::abs(c - cam) > .003f ? cam + (c - cam) * a : c;
+            selTo = x; camTo = c; selP = camP = 1;
+        } else {
+            if (x != selTo || c != camTo) { selFrom = selX; camFrom = cam; selTo = x; camTo = c; selP = camP = 0; }
+            selP = camP = scMs ? std::min(1.f, selP + dt / scMs) : 1;
+            selX = selFrom + (selTo - selFrom) * ease(0, selP);
+            cam = camFrom + (camTo - camFrom) * ease(0, camP);
+        }
+        titleT = lgMs ? std::min(1.f, titleT + dt / lgMs) : 1;
         if (pos != wCur) { wOld = wCur; wCur = pos; gp = sp = ip = 0; }
         if (gp < 1 || sp < 1 || ip < 1) row = animating = true;
         ip = imgMs ? std::min(1.f, ip + dt / imgMs) : 1;
@@ -1426,6 +1445,7 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int) {
     if (HMODULE xi = LoadLibraryW(L"xinput1_4.dll"))
         if (auto f = GetProcAddress(xi, (LPCSTR)100)) getPad = (PadFn)(void*)f;
     loadSettings();
+    std::copy(&curves[0][0], &curves[0][0] + 28, &defCurves[0][0]);
     for (int i = 0; i < 7; i++) {
         wchar_t v[64]; GetPrivateProfileStringW(L"curve", curveNames[i], L"", v, 64, ini().c_str());
         int p[4]; if (swscanf(v, L"%d,%d,%d,%d", p, p + 1, p + 2, p + 3) == 4) std::copy(p, p + 4, curves[i]);
