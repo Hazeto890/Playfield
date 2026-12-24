@@ -35,17 +35,27 @@ enum State { BROWSE, DETAILS, MENU, LAUNCHING, PLAYING, SETTINGS, OPTIONS, EDIT,
 static int bgMode = 1, bgHeight = 75, glow = 5, thick = 4, showLogo = 1;
 static ULONGLONG wideAt;
 static int spacing = 16;
-static int scCurve = 1, scMs = 200, bgStyle, bgCurve = 1, bgMs = 450, lgStyle, lgCurve = 1, lgMs = 250, mnCurve = 1, mnMs = 140, artMs = 180;
+static int scCurve = 0, scMs = 200, bgStyle, bgCurve = 1, bgMs = 450, lgStyle, lgCurve = 2, lgMs = 250, mnCurve = 3, mnMs = 140, artMs = 180;
 static int btnW = 260, btnRound = 12, zone = -1, mirSel, mirAll, barStyle = 3, barH = 53, iconPct = 100, hintSize = 20, hintBold;
 static float selFrom, selTo, selP = 1, camFrom, camTo, camP = 1;
-static const wchar_t* curveNames[] = {L"Linear", L"Ease out", L"Ease in-out", L"Ease in", L"Overshoot"};
 static const wchar_t* bgNames[] = {L"Fade", L"Zoom fade"};
 static const wchar_t* logoNames[] = {L"Slide from left", L"Fade", L"Rise", L"Zoom"};
 static const wchar_t* barNames[] = {L"Transparent", L"Aero", L"Black", L"Dark transparent"};
-static float ease(int c, float t) {
-    float u = 1 - t;
-    return c == 1 ? 1 - u * u * u : c == 2 ? t * t * (3 - 2 * t) : c == 3 ? t * t * t : c == 4 ? 1 - 2.7f * u * u * u + 1.7f * u * u : t;
+static const wchar_t* curveNames[] = {L"Scroll", L"Background", L"Logo", L"Menus", L"Cover widen", L"Cover shrink"};
+static int curves[6][4] = {{22,61,36,100},{22,61,36,100},{22,61,36,100},{22,61,36,100},{22,61,36,100},{22,61,36,100}};
+static const int presetPts[5][4] = {{22,61,36,100},{33,33,66,66},{42,0,58,100},{55,6,68,19},{34,156,64,100}};
+static int editCurve = -1, point, growMs = 220, shrinkMs = 160, srcArt, hideLeft, hintCaps, hintShadow;
+static int wCur = -1, wOld = -1;
+static float gp = 1, sp = 1;
+static float ease(int i, float t) {
+    if (t <= 0 || t >= 1) return t <= 0 ? 0.f : 1.f;
+    const int* c = curves[i];
+    auto bez = [](float u, float a, float b) { float v = 1 - u; return 3 * v * v * u * a + 3 * v * u * u * b + u * u * u; };
+    float lo = 0, hi = 1;
+    for (int n = 0; n < 14; n++) { float m = (lo + hi) / 2; (bez(m, c[0] / 100.f, c[2] / 100.f) < t ? lo : hi) = m; }
+    return bez(lo, c[1] / 100.f, c[3] / 100.f);
 }
+static void saveCurve(int i);
 static bool full;
 static float descScroll;
 static int shadowDir = 2, shadowDist = 8, glowDir, glowDist = 6, selColor;
@@ -206,6 +216,18 @@ static void request(int key, const wstring& path, UINT w, UINT h) {
 static void arrived(Job* j) {
     busy = false;
     if (j->gen == gen && rt) {
+        if (j->key >= 850000 && j->key < 900000 && !j->px.empty())
+            for (int pass = 0; pass < 6; pass++) {
+                std::vector<BYTE> src = j->px; bool across = pass % 2 == 0;
+                for (int y = 0; y < (int)j->h; y++) for (int x = 0; x < (int)j->w; x++) for (int ch = 0; ch < 3; ch++) {
+                    int sum = 0;
+                    for (int q = -3; q <= 3; q++) {
+                        int xx = across ? std::max(0, std::min((int)j->w - 1, x + q)) : x, yy = across ? y : std::max(0, std::min((int)j->h - 1, y + q));
+                        sum += src[(yy * j->w + xx) * 4 + ch];
+                    }
+                    j->px[(y * j->w + x) * 4 + ch] = (BYTE)(sum / 7);
+                }
+            }
         ID2D1Bitmap* b = 0;
         if (!j->px.empty()) rt->CreateBitmap(D2D1::SizeU(j->w, j->h), j->px.data(), j->w * 4,
             D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), &b);
@@ -245,9 +267,12 @@ static void icon(Btn id, float x) {
     drawButton(rt, dw, id, x, cy);
     rt->SetTransform(old);
 }
-static float hint(float x, Btn id, const wchar_t* s) {
+static float hint(float x, Btn id, const wchar_t* label) {
+    wstring str = label; if (hintCaps) CharUpperW(&str[0]);
+    const wchar_t* s = str.c_str();
     icon(id, x);
     float tx = x + 40 * iconPct / 100.f + 10, cy = 1080 - barH / 2.f, w = lstrlenW(s) * hintSize * .6f;
+    if (hintShadow) text(s, (float)hintSize, hintBold != 0, 0x000000, {tx + 2, cy - hintSize * .7f + 2, tx + w + 62, cy + hintSize + 2}, .8f);
     text(s, (float)hintSize, hintBold != 0, 0xf5f5f5, {tx, cy - hintSize * .7f, tx + w + 60, cy + hintSize});
     return tx + w + 28;
 }
@@ -304,12 +329,15 @@ static const Opt opts[] = {
     {L"Vertical cover max width",L"maxcover",&maxCover,200,1200,100,3,0}, {L"Horizontal cover max width",L"maxwide",&maxWide,460,1840,115,3,0}, {L"Background max width",L"maxbg",&maxBg,1280,3840,320,3,0},
     {L"Logo max width",L"maxlogo",&maxLogo,200,1600,100,3,0}, {L"Icon max width",L"maxicon",&maxIcon,64,512,64,3,0},
     {L"SteamGridDB key (A to type)",L"sgdb:key",0,0,0,0,3,0}, {L"IGDB client ID (A to type)",L"igdb:id",0,0,0,0,3,0}, {L"IGDB client secret (A to type)",L"igdb:secret",0,0,0,0,3,0},
+    {L"Hint all caps",L"hintcaps",&hintCaps,0,1,1,4,onNames}, {L"Hint text shadow",L"hintshadow",&hintShadow,0,1,1,4,onNames}, {L"Hide games left of wide cover",L"hideleft",&hideLeft,0,1,1,4,onNames},
     {L"Home button width",L"btnw",&btnW,150,600,10,4,0}, {L"Home button corner",L"btnround",&btnRound,0,30,2,4,0}, {L"Mirror on selected",L"mirrorsel",&mirSel,0,1,1,4,onNames}, {L"Mirror on other covers",L"mirrorall",&mirAll,0,1,1,4,onNames},
     {L"Hint bar background",L"barstyle",&barStyle,0,3,1,4,barNames}, {L"Hint bar height",L"barheight",&barH,40,100,3,4,0}, {L"Hint icon size %",L"iconsize",&iconPct,60,180,10,4,0}, {L"Hint text size",L"hintsize",&hintSize,12,34,1,4,0}, {L"Hint text bold",L"hintbold",&hintBold,0,1,1,4,onNames},
-    {L"Scroll curve",L"sccurve",&scCurve,0,4,1,5,curveNames}, {L"Scroll time ms (0 = off)",L"scms",&scMs,0,800,20,5,0},
-    {L"Background style",L"bgstyle",&bgStyle,0,1,1,5,bgNames}, {L"Background curve",L"bgcurve",&bgCurve,0,4,1,5,curveNames}, {L"Background time ms",L"bgms",&bgMs,0,1500,50,5,0},
-    {L"Logo style",L"lgstyle",&lgStyle,0,3,1,5,logoNames}, {L"Logo curve",L"lgcurve",&lgCurve,0,4,1,5,curveNames}, {L"Logo time ms",L"lgms",&lgMs,0,1000,25,5,0},
-    {L"Menu curve",L"mncurve",&mnCurve,0,4,1,5,curveNames}, {L"Menu time ms",L"mnms",&mnMs,0,600,20,5,0}, {L"Wide cover fade ms",L"artms",&artMs,0,600,20,5,0}};
+     {L"Scroll curve (A to edit)",L"c0",0,0,0,0,5,0}, {L"Background curve (A)",L"c1",0,0,0,0,5,0}, {L"Logo curve (A)",L"c2",0,0,0,0,5,0}, {L"Menu curve (A)",L"c3",0,0,0,0,5,0},
+    {L"Cover widen curve (A)",L"c4",0,0,0,0,5,0}, {L"Cover widen ms",L"growms",&growMs,0,800,20,5,0}, {L"Cover shrink curve (A)",L"c5",0,0,0,0,5,0}, {L"Cover shrink ms",L"shrinkms",&shrinkMs,0,800,20,5,0},
+    {L"Scroll time ms (0 = off)",L"scms",&scMs,0,800,20,5,0},
+    {L"Background style",L"bgstyle",&bgStyle,0,1,1,5,bgNames},  {L"Background time ms",L"bgms",&bgMs,0,1500,50,5,0},
+    {L"Logo style",L"lgstyle",&lgStyle,0,3,1,5,logoNames},  {L"Logo time ms",L"lgms",&lgMs,0,1000,25,5,0},
+     {L"Menu time ms",L"mnms",&mnMs,0,600,20,5,0}, {L"Wide cover fade ms",L"artms",&artMs,0,600,20,5,0}};
 static const wchar_t* setTabs[] = {L"General", L"Covers", L"Background", L"Downloads", L"Interface", L"Animation"};
 static int optStart() { int i = 0; while (opts[i].tab < stab) i++; return i; }
 static int optCount() { int n = 0; for (auto& o : opts) n += o.tab == stab; return n; }
@@ -441,11 +469,11 @@ static void paint(RECT dirty) {
             int n = (int)games.size(), first = (int)std::floor(cam) - 1, last = first + columns + 3;
             if (!looping) { first = std::max(0, first); last = std::min(n, last); }
             const float wide = horizontal ? ch * wideRatio[wideAR] - cw : 0;
+            auto growOf = [&](int i) { return i == wCur ? ease(4, gp) : i == wOld ? 1 - ease(5, sp) : 0.f; };
             auto place = [&](int i) {
-                float d = i - selX, grow = std::max(0.f, 1 - std::abs(d));
-                float shift = std::max(0.f, std::min(1.f, d));
+                float shift = (wCur < i ? growOf(wCur) : 0) + (wOld >= 0 && wOld < i ? growOf(wOld) : 0);
                 float x = std::floor((80 + (i - cam) * step + wide * shift) * k + .5f) / k;
-                return D2D1::RectF(x, y, x + cw + wide * grow, y + ch);
+                return D2D1::RectF(x, y, x + cw + wide * growOf(i), y + ch);
             };
             auto paintArt = [&](int key, D2D1_RECT_F r, float alpha) {
                 ID2D1BitmapBrush* bb = 0;
@@ -490,7 +518,7 @@ static void paint(RECT dirty) {
                 }
                 drop(bb);
             };
-            for (int i = first; i < last; i++) { cover(i, place(i)); mirror(i, place(i)); }
+            for (int i = first; i < last; i++) if (!(hideLeft && horizontal && i < pos)) { cover(i, place(i)); mirror(i, place(i)); }
             D2D1_RECT_F r = place(pos);
             float rad = (float)corner;
             auto ring = [&](float out, float width, UINT32 c, float a) {
@@ -620,10 +648,10 @@ static void paint(RECT dirty) {
             row(4, L"", wstring(L"Auto source:  < ") + from[_wtoi(get(sel, L"source", L"0").c_str()) % 3] + L" >", 854, 50);
         }
         if (popup >= 0) {
-            const wchar_t* from[] = {L"Get from SteamGridDB", L"Search Google Images", L"Pick from file", L"Paste image URL"};
+            const wchar_t* from[] = {L"SteamGridDB", L"Steam", L"IGDB", L"Search Google Images", L"Pick from file", L"Paste image URL"};
             box({0, 0, W, 1080}, 0, .7f);
-            for (int i = 0; i < 4; i++) {
-                float y = 380 + i * 80.f;
+            for (int i = 0; i < 6; i++) {
+                float y = 280 + i * 80.f;
                 box({W / 2 - 240, y, W / 2 + 240, y + 66}, i == popup ? accent : 0x2b2b2b, 1);
                 text(from[i], 28, true, i == popup ? 0x141414 : 0xf5f5f5, {W / 2 - 210, y + 14, W / 2 + 240, y + 66});
             }
@@ -655,19 +683,37 @@ static void paint(RECT dirty) {
         drawButton(rt, dw, Btn::RB, 1290, 130);
         for (int i = 0; i < optCount(); i++) {
             const Opt& o = opts[optStart() + i];
-            float y = 180 + i * 54.f;
-            wstring v = !o.v && o.key ? (editing && i == item ? wstring(draft.size(), L'*') + L"_" : keySaved(o.key)) : !o.v ? folderSetting() : o.names ? wstring(o.names[*o.v]) : std::to_wstring(*o.v);
+            float y = 170 + i * (optCount() > 15 ? 48.f : 54.f);
+            wstring v = !o.v && o.key && o.key[0] == L'c' ? wstring(curveNames[o.key[1] - L'0']) + L" curve" : !o.v && o.key ? (editing && i == item ? wstring(draft.size(), L'*') + L"_" : keySaved(o.key)) : !o.v ? folderSetting() : o.names ? wstring(o.names[*o.v]) : std::to_wstring(*o.v);
             text(o.label, 22, false, 0xbbbbbb, {80, y + 8, 480, y + 48});
-            box({500, y, W - 80, y + 48}, i == item ? accent : 0x2b2b2b, 1);
+            box({500, y, W - 80, y + 44}, i == item ? accent : 0x2b2b2b, 1);
             text(o.v ? L"<  " + v + L"  >" : v, 22, false, i == item ? 0x141414 : 0xf5f5f5, {516, y + 8, W - 96, y + 44});
         }
         hint(80, Btn::B, L"Back");
+        if (editCurve >= 0) {
+            box({0, 0, W, 1080}, 0, .85f);
+            const int* c = curves[editCurve];
+            float x0 = W / 2 - 250, y0 = 790;
+            auto P = [&](float px, float py) { return D2D1::Point2F(x0 + px * 500, y0 - py * 400); };
+            box({x0, 390, x0 + 500, 790}, 0x2b2b2b, 1);
+            text(curveNames[editCurve], 36, true, 0xf5f5f5, {x0, 110, x0 + 500, 170});
+            b->SetColor(D2D1::ColorF(accent));
+            D2D1_POINT_2F prev = P(0, 0);
+            for (int i = 1; i <= 40; i++) { D2D1_POINT_2F p = P(i / 40.f, ease(editCurve, i / 40.f)); rt->DrawLine(prev, p, b, 5); prev = p; }
+            for (int i = 0; i < 2; i++) {
+                D2D1_POINT_2F p = P(c[i * 2] / 100.f, c[i * 2 + 1] / 100.f);
+                b->SetColor(D2D1::ColorF(0x999999)); rt->DrawLine(P((float)i, (float)i), p, b, 2);
+                b->SetColor(D2D1::ColorF(i == point ? 0xffffff : accent)); rt->FillEllipse({p, 13, 13}, b);
+            }
+            text(L"D-pad moves point   LB/RB other point   X preset   B done   (mouse drag works)", 20, false, 0xdddddd, {x0 - 140, 900, x0 + 700, 940});
+        }
     }
     if (state == BROWSE) {
-        wchar_t day[32] = L""; GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, 0, L"ddd, d MMM", day, 32, 0);
-        text(weather + L"    " + day, 26, false, 0xf5f5f5, {W - 520, 40, W - 170, 90});
-    }
-    if (state != LAUNCHING) text(clock, 30, true, 0xf5f5f5, {W - 150, 36, W, 90});
+        wchar_t day[40] = L""; GetDateFormatEx(LOCALE_NAME_INVARIANT, 0, 0, L"ddd, MMM d, yyyy", day, 40, 0);
+        text(weather, 28, false, 0xf5f5f5, {W - 560, 40, W - 420, 90});
+        text(clock, 34, true, 0xffffff, {W - 405, 34, W - 290, 90});
+        text(day, 26, false, 0xf5f5f5, {W - 275, 42, W, 90});
+    } else if (state != LAUNCHING) text(clock, 30, true, 0xf5f5f5, {W - 150, 36, W, 90});
     drop(b);
     page = rawPage; titleT = rawTitle;
     rt->PopAxisAlignedClip();
@@ -878,10 +924,24 @@ static wstring keySaved(const wchar_t* k) {
     wchar_t v[256]; GetPrivateProfileStringW(key.substr(0, at).c_str(), key.substr(at + 1).c_str(), L"", v, 256, (data() + L"keys.ini").c_str());
     return *v ? L"saved" : L"not set";
 }
-static void setTab(int d) { if (editing) return;
+static void saveCurve(int i) {
+    wchar_t v[64]; wsprintfW(v, L"%d,%d,%d,%d", curves[i][0], curves[i][1], curves[i][2], curves[i][3]);
+    WritePrivateProfileStringW(L"curve", curveNames[i], v, ini().c_str());
+}
+static void moveCurve(int dx, int dy) {
+    int* c = curves[editCurve] + point * 2;
+    c[0] = std::max(0, std::min(100, c[0] + dx)); c[1] = std::max(-60, std::min(160, c[1] + dy));
+    saveCurve(editCurve); redraw();
+}
+static void presetCurve() {
+    static int n; n = (n + 1) % 5;
+    std::copy(presetPts[n], presetPts[n] + 4, curves[editCurve]); saveCurve(editCurve); redraw();
+}
+static void setTab(int d) { if (editCurve >= 0) { point = !point; redraw(); return; } if (editing) return;
     if (state == SETTINGS) { stab = (stab + d + 6) % 6; item = 0; redraw(); return; }
     if (state != EDIT || editing || popup >= 0) return; tab = (tab + d + 4) % 4; item = 0; grab = false; if (tab == 3) readHsv(); redraw(); }
 static void nav(int dx, int dy) {
+    if (editCurve >= 0) { moveCurve(dx * 4, -dy * 4); return; }
     if (state == BROWSE) {
         if (dy) { zone = dy < 0 ? 0 : -1; redraw(); return; }
         if (zone >= 0) { zone = dx > 0; redraw(); return; }
@@ -903,7 +963,7 @@ static void nav(int dx, int dy) {
         } else if (tab == 3 && item == 4 && dx) {
             put(sel, L"source", std::to_wstring((_wtoi(get(sel, L"source", L"0").c_str()) + dx + 3) % 3));
             put(sel, L"accent", L"0"); accent = accentFor(sel); readHsv();
-        } else if (popup >= 0) popup = (popup + (dy ? dy : dx) + 4) % 4;
+        } else if (popup >= 0) popup = (popup + (dy ? dy : dx) + 6) % 6;
         else item = (item + (tab == 2 ? dx + dy * 3 : dy ? dy : dx) + tabSize() * 3) % tabSize();
         redraw();
     }
@@ -938,7 +998,8 @@ static void play() {
 static void confirm() {
     if (state == DETAILS) { if (item == 0) play(); else if (item == 1) { full = !full; redraw(); } else go(OPTIONS); return; }
     if (state == SETTINGS) { const Opt& o = opts[optStart() + item];
-        if (editing) commit(); else if (!o.v && o.key) { draft = L""; editing = true; redraw(); } else if (!o.v) chooseFolder();
+        if (!o.v && o.key && o.key[0] == L'c') { editCurve = o.key[1] - L'0'; point = 0; redraw(); }
+        else if (editing) commit(); else if (!o.v && o.key) { draft = L""; editing = true; redraw(); } else if (!o.v) chooseFolder();
         return; }
     if (state == SCRAPE) { scrapeConfirm(); return; }
     if (games.empty()) return;
@@ -963,9 +1024,9 @@ static void confirm() {
             if (popup >= 0) {
                 int choice = popup; popup = -1;
                 const int sec[] = {2, 1, 1, 3, 4}, fil[] = {0, 1, 2, 0, 0};
-                if (choice == 0) { section = sec[item]; filter = fil[item]; scrape(); }
-                else if (choice == 1) ShellExecuteW(0, L"open", (L"https://www.google.com/search?tbm=isch&q=" + urlText(games[sel].f[0] + L" " + fields[tabStart() + item].label)).c_str(), 0, 0, SW_SHOWNORMAL);
-                else if (choice == 2) browseImage(fields[tabStart() + item]);
+                if (choice < 3) { srcArt = choice; section = sec[item]; filter = fil[item]; scrape(); }
+                else if (choice == 3) ShellExecuteW(0, L"open", (L"https://www.google.com/search?tbm=isch&q=" + urlText(games[sel].f[0] + L" " + fields[tabStart() + item].label)).c_str(), 0, 0, SW_SHOWNORMAL);
+                else if (choice == 4) browseImage(fields[tabStart() + item]);
                 else pasteUrl(fields[tabStart() + item]);
                 redraw();
             }
@@ -980,7 +1041,7 @@ static void confirm() {
         else { int was = item; go(BROWSE); if (was == 2) addDialog(); if (was == 3) scanFolder(); if (was == 4) ShowWindow(win, SW_MINIMIZE); }
     }
 }
-static void back() { if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
+static void back() { if (editCurve >= 0) { editCurve = -1; redraw(); } else if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
 // The launching screen stays until another window fills the screen.
 static void watchLaunch() {
     ULONGLONG now = GetTickCount64();
@@ -1046,7 +1107,7 @@ static void poll() {
                 }
                 return false; }()) {}
             else if ((state == DETAILS || (state == BROWSE && showLogo)) && !covers.count(200000 + sel) && !games[sel].f[20].empty()) request(200000 + sel, games[sel].f[20], (UINT)(560 * k), 0);
-            else if ((state == DETAILS || barStyle == 1) && !covers.count(850000 + sel) && !games[sel].f[5].empty()) request(850000 + sel, games[sel].f[5], 48, 27);
+            else if ((state == DETAILS || barStyle == 1) && !covers.count(850000 + sel) && !games[sel].f[5].empty()) request(850000 + sel, games[sel].f[5], 96, 54);
             else for (int o = 0; o <= 2 * columns + 8; o++) {  // visible first, then neighbours
                 int m = columns + 2, i = (int)c + (o < m ? o : o % 2 ? (o - m + 1) / 2 + m - 1 : -(o - m + 2) / 2);
                 if (looping) i = wrap(i);
@@ -1076,6 +1137,10 @@ static void poll() {
         };
         tween(selX, x, selFrom, selTo, selP);
         tween(cam, c, camFrom, camTo, camP);
+        if (pos != wCur) { wOld = wCur; wCur = pos; gp = sp = 0; }
+        if (gp < 1 || sp < 1) row = animating = true;
+        gp = growMs ? std::min(1.f, gp + dt / growMs) : 1;
+        sp = shrinkMs ? std::min(1.f, sp + dt / shrinkMs) : 1;
         titleT = lgMs ? std::min(1.f, titleT + dt / lgMs) : 1;
         if (whole && now - fullAt >= 30) {
             float step = (float)std::min<ULONGLONG>(50, now - fullAt); fullAt = now;
@@ -1120,6 +1185,7 @@ static void poll() {
     if (down & XINPUT_GAMEPAD_RIGHT_SHOULDER) { setTab(1); move(7); }
     if (down & XINPUT_GAMEPAD_A) confirm();
     if (down & XINPUT_GAMEPAD_B) back();
+    if ((down & XINPUT_GAMEPAD_X) && editCurve >= 0) presetCurve();
     if ((down & XINPUT_GAMEPAD_X) && !games.empty() && (state == BROWSE || state == DETAILS)) { play(); return; }
     if ((down & XINPUT_GAMEPAD_X) && state == EDIT && !editing) scrape();
     
@@ -1139,6 +1205,13 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         static LPARAM at;
         if (lp != at && at && hidden) { hidden = false; SetCursor(LoadCursor(0, IDC_ARROW)); }
         at = lp;
+        if (editCurve >= 0 && (wp & MK_LBUTTON)) {
+            RECT rc; GetClientRect(w, &rc); float k = rc.bottom / 1080.f, x = (short)LOWORD(lp) / k, y = (short)HIWORD(lp) / k;
+            float px = (x - (rc.right / k / 2 - 250)) / 5, py = (790 - y) / 4;
+            int* c = curves[editCurve];
+            point = std::hypot(px - c[2], py - c[3]) < std::hypot(px - c[0], py - c[1]);
+            c[point * 2] = (int)px; c[point * 2 + 1] = (int)py; moveCurve(0, 0);
+        }
         if (state == EDIT && tab == 3 && !editing && (wp & MK_LBUTTON)) {
             RECT rc; GetClientRect(w, &rc); float k = rc.bottom / 1080.f, x = (short)LOWORD(lp) / k, y = (short)HIWORD(lp) / k;
             if (y >= 200 && y <= 700 && x >= 80 && x <= 670) {
@@ -1184,6 +1257,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         if (wp == VK_PRIOR) { setTab(-1); return 0; }
         if (wp == VK_NEXT) { setTab(1); return 0; }
         if (wp == VK_F5 && state == EDIT) { scrape(); return 0; }
+        if (wp == 'P' && editCurve >= 0) { presetCurve(); return 0; }
         if (wp == 'O' && state == BROWSE && !games.empty()) { go(OPTIONS); return 0; }
         if (wp == VK_LEFT) nav(-1, 0); else if (wp == VK_RIGHT) nav(1, 0);
         else if (wp == VK_UP) nav(0, -1); else if (wp == VK_DOWN) nav(0, 1);
@@ -1210,6 +1284,10 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int) {
     if (HMODULE xi = LoadLibraryW(L"xinput1_4.dll"))
         if (auto f = GetProcAddress(xi, (LPCSTR)100)) getPad = (PadFn)(void*)f;
     loadSettings();
+    for (int i = 0; i < 6; i++) {
+        wchar_t v[64]; GetPrivateProfileStringW(L"curve", curveNames[i], L"", v, 64, ini().c_str());
+        int p[4]; if (swscanf(v, L"%d,%d,%d,%d", p, p + 1, p + 2, p + 3) == 4) std::copy(p, p + 4, curves[i]);
+    }
     loadButtons(data() + L"buttons.txt");
     if (!games.empty()) accent = accentFor(0);
     WNDCLASSW wc{}; wc.lpfnWndProc = proc; wc.hInstance = h; wc.lpszClassName = L"MdbLauncher";
