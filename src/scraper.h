@@ -281,7 +281,7 @@ static void autoDownload(int game, wstring name, int mask) {
                 if (part == 1 && a.wide) continue;
                 if (part == 2 && !a.wide) continue;
                 long long w = _wtoi(a.size.c_str());
-                long long s = !w ? -1000000 : resPref == 0 ? w : resPref == 2 ? -w : -std::llabs(w - limits[part]);
+                long long s = !w ? -1000000 : resP[part] == 0 ? w : resP[part] == 2 ? -w : -std::llabs(w - limits[part]);
                 if (!best || s > score) { best = &a; score = s; }
             }
             if (!best) continue;
