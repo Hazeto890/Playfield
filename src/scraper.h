@@ -126,6 +126,7 @@ static void net(std::function<std::function<void()>()> work) {
 }
 static void clearThumbs() { for (auto i = covers.begin(); i != covers.end();) if (i->first >= 900000) { drop(i->second); i = covers.erase(i); } else ++i; gen++; }
 static void thumbs() {                      // fetch only what is on screen and not cached yet
+    if (!pageAt) srcSize.clear();
     std::vector<Art> list = arts; int from = pageAt, id = listId;
     wstring dir = data() + L"cache\\"; CreateDirectoryW(dir.c_str(), 0);
     net([=]() mutable {
@@ -158,24 +159,19 @@ static std::vector<Art> sgdbArt(int sec, const wstring& id, const wstring& auth)
     }
     return list;
 }
-static void loadArt() {
-    arts.clear(); pageAt = 0; listId++; clearThumbs(); ++scrapeGen; status = L""; redraw();
-    if (!section || (hits.empty() && !srcArt)) return;
-    wstring id = hits.empty() ? L"" : hits[hit].first, name = hits.empty() ? keyword : hits[hit].second, auth = L"Authorization: Bearer " + sgdbKey();
-    int sec = section, fl = filter, from = srcArt;
-    net([=] {
-        std::vector<Art> all, list;
+static std::vector<Art> artList(int sec, int from, const wstring& id, const wstring& name, const wstring& auth) {
+        std::vector<Art> all;
         auto add = [&](const wstring& url, const wstring& thumb, const wchar_t* size, bool wide) { all.push_back({url, thumb, size, L"", wide}); };
         if (from == 0 && !id.empty()) all = sgdbArt(sec, id, auth);
         if (from == 1) {
             wstring sid = steamId(name), base = L"https://cdn.cloudflare.steamstatic.com/steam/apps/" + sid + L"/";
             if (!sid.empty()) {
                 if (sec == 1) { add(base + L"library_600x900_2x.jpg", base + L"library_600x900.jpg", L"1200 x 1800", false); add(base + L"header.jpg", base + L"header.jpg", L"460 x 215", true); add(base + L"capsule_616x353.jpg", base + L"capsule_616x353.jpg", L"616 x 353", true); }
-                if (sec == 3) add(base + L"logo.png", base + L"logo.png", L"Logo", true);
+                if (sec == 3) add(base + L"logo.png", base + L"logo.png", L"", true);
                 if (sec == 2) {
                     add(base + L"library_hero.jpg", base + L"library_hero.jpg", L"3840 x 1240", true);
                     J d = steamDetails(sid);
-                    for (auto& x : d[L"screenshots"].a) add(x[L"path_full"].s, x[L"path_thumbnail"].s, L"Screenshot", true);
+                    for (auto& x : d[L"screenshots"].a) add(x[L"path_full"].s, x[L"path_thumbnail"].s, L"1920 x 1080", true);
                 }
             }
         }
@@ -189,9 +185,18 @@ static void loadArt() {
             };
             if (!r.a.empty()) {
                 if (sec == 1) img(r.a[0][L"cover"], L"t_cover_big_2x", L"t_cover_big", L"528 x 748", false);
-                else for (auto key : {L"artworks", L"screenshots"}) for (auto& x : r.a[0][key].a) img(x, L"t_1080p", L"t_screenshot_med", L"Up to 1080p", true);
+                else for (auto key : {L"artworks", L"screenshots"}) for (auto& x : r.a[0][key].a) img(x, L"t_1080p", L"t_screenshot_med", L"", true);
             }
         }
+        return all;
+}
+static void loadArt() {
+    arts.clear(); pageAt = 0; listId++; clearThumbs(); ++scrapeGen; status = L""; redraw();
+    if (!section || (hits.empty() && !srcArt)) return;
+    wstring id = hits.empty() ? L"" : hits[hit].first, name = hits.empty() ? keyword : hits[hit].second, auth = L"Authorization: Bearer " + sgdbKey();
+    int sec = section, fl = filter, from = srcArt;
+    net([=] {
+        std::vector<Art> list, all = artList(sec, from, id, name, auth);
         for (auto& a : all) if (sec != 1 || !fl || (fl == 2) == a.wide) list.push_back(a);
         return [=] { arts = list; if (list.empty()) status = L"No images from this source"; else { status = std::to_wstring(list.size()) + L" images"; thumbs(); } };
     });
@@ -221,8 +226,8 @@ static wstring detailsId(const wstring& name) {
     if (!hasIgdb()) return steamId(name);
     J r = igdbSearch(name); return r.a.empty() ? L"" : r.a[0][L"id"].s;
 }
-static std::vector<std::pair<int, wstring>> detailsOf(const wstring& id) {
-    if (hasIgdb()) {
+static std::vector<std::pair<int, wstring>> detailsOf(const wstring& id, bool useIgdb = hasIgdb()) {
+    if (useIgdb) {
         J r = igdb("fields summary,genres.name,platforms.name,first_release_date,involved_companies.developer,involved_companies.publisher,involved_companies.company.name; where id = " +
                    std::to_string(_wtoi(id.c_str())) + ";");
         J g = r.a.empty() ? J() : r.a[0];
@@ -254,24 +259,36 @@ static void applyDetails() {
     wstring id = hits[hit].first; int game = sel;
     net([=] { auto v = detailsOf(id); return [=] { setFields(game, v); status = v[0].second.empty() ? L"No details returned" : L"Details applied"; }; });
 }
-static void autoDownload(int game, wstring name) {
+static void autoDownload(int game, wstring name, int mask) {
     mediaDir(game); autoBusy = true; status = L"Downloading...";
     wstring rel = L"art\\" + folderName(game) + L"\\", root = data(), auth = L"Authorization: Bearer " + sgdbKey();
     std::thread([=, to = win] {
         std::vector<std::pair<int, wstring>> v;
-        wstring sid = detailsId(name); if (!sid.empty()) v = detailsOf(sid);
+        if (mask & 1) {                              // details provider preference
+            bool useIgdb = pref[0] != 2 && hasIgdb();
+            wstring id;
+            if (useIgdb) { J r = igdbSearch(name); if (!r.a.empty()) id = r.a[0][L"id"].s; } else id = steamId(name);
+            if (!id.empty()) v = detailsOf(id, useIgdb);
+        }
         J r = getJson(L"https://www.steamgriddb.com/api/v2/search/autocomplete/" + urlText(name), auth);
-        if (!r[L"data"].a.empty()) {
-            wstring id = r[L"data"].a[0][L"id"].s, stamp = std::to_wstring(GetTickCount64());
-            auto take = [&](int sec, int wide, int col) {
-                for (auto& a : sgdbArt(sec, id, auth)) if (wide < 0 || a.wide == (wide == 1)) {
-                    size_t dot = a.url.find_last_of(L'.');
-                    wstring file = rel + stamp + L"_" + std::to_wstring(col) + (dot == wstring::npos ? L"" : a.url.substr(dot));
-                    if (save(a.url, root + file)) { shrinkImage(root + file, col); v.push_back({col, file}); }
-                    return;
-                }
-            };
-            take(1, 0, 4); take(1, 1, 19); take(2, -1, 5); take(3, -1, 20); take(4, -1, 21);
+        wstring id = r[L"data"].a.empty() ? L"" : r[L"data"].a[0][L"id"].s, stamp = std::to_wstring(GetTickCount64());
+        const int cols[] = {0, 4, 19, 5, 20, 21}, secs[] = {0, 1, 1, 2, 3, 4}, limits[] = {0, maxCover, maxWide, maxBg, maxLogo, maxIcon};
+        for (int part = 1; part < 6; part++) {
+            if (!(mask >> part & 1)) continue;
+            auto list = artList(secs[part], pref[part], id, name, auth);
+            const Art* best = 0; long long score = 0;
+            for (auto& a : list) {
+                if (part == 1 && a.wide) continue;
+                if (part == 2 && !a.wide) continue;
+                long long w = _wtoi(a.size.c_str());
+                long long s = !w ? -1000000 : resPref == 0 ? w : resPref == 2 ? -w : -std::llabs(w - limits[part]);
+                if (!best || s > score) { best = &a; score = s; }
+            }
+            if (!best) continue;
+            wstring clean = best->url.substr(0, best->url.find(L'?'));
+            size_t dot = clean.find_last_of(L'.');
+            wstring file = rel + stamp + L"_" + std::to_wstring(cols[part]) + (dot == wstring::npos ? L"" : clean.substr(dot));
+            if (save(best->url, root + file)) { shrinkImage(root + file, cols[part]); v.push_back({cols[part], file}); }
         }
         auto* f = new std::function<void()>([=] { setFields(game, v); freeArt(); autoBusy = false; status = v.empty() ? L"Nothing found" : L"Auto download finished"; redraw(); });
         if (!PostMessageW(to, WM_APP + 2, 0, (LPARAM)f)) delete f;
@@ -322,7 +339,7 @@ static void scrapeConfirm() {
     if (editing) scrapeCommit();
     else if (item == 0) { draft = keyword; editing = true; redraw(); }
     else if (item == 2 && !section) applyDetails();
-    else if (item == 3) autoDownload(sel, keyword);
+    else if (item == 3) autoDownload(sel, keyword, 63);
     else if (item >= 5 && pageAt + item - 5 < (int)arts.size()) applyArt(arts[pageAt + item - 5]);
 }
 static void scrapeNav(int dx, int dy) {
@@ -371,7 +388,7 @@ static void drawScrape(float W, ID2D1SolidColorBrush* b) {
             float m = std::min(405 / z.width, 260 / z.height), w2 = z.width * m / 2, h2 = z.height * m / 2;
             rt->DrawBitmap(covers[900000 + pageAt + i], D2D1::RectF(x + 212 - w2, y + 138 - h2, x + 212 + w2, y + 138 + h2));
         }
-        text(arts[pageAt + i].size, 20, false, 0xf5f5f5, {x + 12, y + 276, x + 420, y + 308});
+        text(arts[pageAt + i].size.empty() ? srcSize[900000 + pageAt + i] : arts[pageAt + i].size, 20, false, 0xf5f5f5, {x + 12, y + 276, x + 420, y + 308});
         if (item == 5 + i) { b->SetColor(D2D1::ColorF(accent)); rt->DrawRectangle({x, y, x + 425, y + 310}, b, 5); }
     }
     text(status, 22, false, accent, {260, 1031, W - 80, 1065});

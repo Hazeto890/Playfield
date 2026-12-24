@@ -31,20 +31,28 @@ static IWICImagingFactory* wic;
 static ID2D1HwndRenderTarget* rt;
 static ID2D1Bitmap* bg;
 static int bgFor = -1;
-enum State { BROWSE, DETAILS, MENU, LAUNCHING, PLAYING, SETTINGS, OPTIONS, EDIT, SCRAPE };
+enum State { BROWSE, DETAILS, MENU, LAUNCHING, PLAYING, SETTINGS, UPDATE, OPTIONS, EDIT, SCRAPE };
 static int bgMode = 1, bgHeight = 75, glow = 5, thick = 4, showLogo = 1;
 static ULONGLONG wideAt;
 static int spacing = 16;
-static int scCurve = 0, scMs = 200, bgStyle, bgCurve = 1, bgMs = 450, lgStyle, lgCurve = 2, lgMs = 250, mnCurve = 3, mnMs = 140, artMs = 180;
+static int scCurve = 0, scMs = 250, bgStyle, bgCurve = 1, bgMs = 450, lgStyle, lgCurve = 2, lgMs = 250, mnCurve = 3, mnMs = 140, artMs = 180;
 static int btnW = 260, btnRound = 12, zone = -1, mirSel, mirAll, barStyle = 3, barH = 53, iconPct = 100, hintSize = 20, hintBold;
 static float selFrom, selTo, selP = 1, camFrom, camTo, camP = 1;
 static const wchar_t* bgNames[] = {L"Fade", L"Zoom fade"};
 static const wchar_t* logoNames[] = {L"Slide from left", L"Fade", L"Rise", L"Zoom"};
 static const wchar_t* barNames[] = {L"Transparent", L"Aero", L"Black", L"Dark transparent"};
 static const wchar_t* curveNames[] = {L"Scroll", L"Background", L"Logo", L"Menus", L"Cover widen", L"Cover shrink"};
-static int curves[6][4] = {{22,61,36,100},{22,61,36,100},{22,61,36,100},{22,61,36,100},{22,61,36,100},{22,61,36,100}};
+static int curves[6][4] = {{16,100,30,100},{22,61,36,100},{22,61,36,100},{22,61,36,100},{16,100,30,100},{16,100,30,100}};
 static const int presetPts[5][4] = {{22,61,36,100},{33,33,66,66},{42,0,58,100},{55,6,68,19},{34,156,64,100}};
-static int editCurve = -1, point, growMs = 220, shrinkMs = 160, srcArt, hideLeft, hintCaps, hintShadow;
+static int pref[6], resPref = 1, upMask = 63, upScope, pickGames;
+static std::vector<char> marked;
+static std::map<int, wstring> srcSize;
+static const wchar_t* detailNames[] = {L"Auto", L"IGDB", L"Steam"};
+static const wchar_t* srcNames[] = {L"SteamGridDB", L"Steam", L"IGDB"};
+static const wchar_t* resNames[] = {L"Highest", L"Closest to max width", L"Smallest"};
+static const wchar_t* partNames[] = {L"Details", L"Vertical cover", L"Horizontal cover", L"Background", L"Logo", L"Icon"};
+static const wchar_t* scopeNames[] = {L"All games", L"Games missing art", L"Selected game", L"Choose games"};
+static int editCurve = -1, point, growMs = 250, shrinkMs = 250, srcArt, hideLeft, hintCaps, hintShadow;
 static int wCur = -1, wOld = -1;
 static float gp = 1, sp = 1;
 static float ease(int i, float t) {
@@ -112,7 +120,7 @@ static UINT32 accent = 0xdbbda1;
 static std::map<int, UINT32> found;          // accent taken from each cover
 static const UINT32 presets[] = {0, 0xdbbda1, 0xe3da4f, 0x4fa3ff, 0x5fd38a, 0xff5c6c, 0xb48cff, 0xf5f5f5};
 static const wchar_t* presetNames[] = {L"Auto", L"Sand", L"Gold", L"Blue", L"Green", L"Red", L"Purple", L"White"};          // saved in settings.ini
-struct Job { int key, gen; UINT w, h; wstring path; std::vector<BYTE> px; };
+struct Job { int key, gen; UINT w, h; wstring path; std::vector<BYTE> px; UINT fw, fh; };
 static std::map<int, ID2D1Bitmap*> covers;   // only what is on screen
 
 template <class T> static void drop(T*& p) { if (p) p->Release(); p = nullptr; }
@@ -150,7 +158,7 @@ static void decode(Job* j, HWND to) {
         && SUCCEEDED(fac->CreateDecoderFromFilename(j->path.c_str(), 0, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &d))
         && SUCCEEDED(d->GetFrame(0, &f))) {
         fac->CreateBitmapScaler(&s); fac->CreateFormatConverter(&c);
-        UINT fw = 0, fh = 0; f->GetSize(&fw, &fh);
+        UINT fw = 0, fh = 0; f->GetSize(&fw, &fh); j->fw = fw; j->fh = fh;
         if (!j->h) j->h = std::max(1u, fw ? j->w * fh / fw : 1u);
         j->px.resize(j->w * j->h * 4);
         if (FAILED(s->Initialize(f, j->w, j->h, WICBitmapInterpolationModeFant)) ||
@@ -231,6 +239,7 @@ static void arrived(Job* j) {
         ID2D1Bitmap* b = 0;
         if (!j->px.empty()) rt->CreateBitmap(D2D1::SizeU(j->w, j->h), j->px.data(), j->w * 4,
             D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), &b);
+        if (j->key >= 900000 && j->fw) srcSize[j->key] = std::to_wstring(j->fw) + L" x " + std::to_wstring(j->fh);
         if (j->key == 200000 + sel) titleT = 0;
         if (j->key == 100000 + sel) wideAt = GetTickCount64();
         if (j->key >= 0) { covers[j->key] = b; if (!j->px.empty() && j->key < 300000 && !(j->key >= 100000 && j->key < 200000)) found[j->key] = dominant(j->px); }
@@ -276,16 +285,35 @@ static float hint(float x, Btn id, const wchar_t* label) {
     text(s, (float)hintSize, hintBold != 0, 0xf5f5f5, {tx, cy - hintSize * .7f, tx + w + 60, cy + hintSize});
     return tx + w + 28;
 }
+static void bgRects(ID2D1Bitmap* m, float W, D2D1_RECT_F& src, D2D1_RECT_F& dst) {
+    D2D1_SIZE_F z = m->GetSize();
+    float hh = bgMode == 2 ? 1080 * bgHeight / 100.f : 1080;
+    src = {0, 0, z.width, z.height}; dst = {0, 0, W, hh};
+    if (!bgMode) return;
+    float sc = std::max(W / z.width, hh / z.height), cw = W / sc, ch = hh / sc, x = (z.width - cw) / 2, y = bgMode == 2 ? 0 : (z.height - ch) / 2;
+    src = {x, y, x + cw, y + ch};
+}
 static void hintBar(float W) {
     if (!barStyle) return;
     ID2D1SolidColorBrush* b = 0; rt->CreateSolidColorBrush(D2D1::ColorF(0, barStyle == 2 ? 1.f : barStyle == 3 ? .55f : .35f), &b);
     D2D1_RECT_F r = {0, 1080.f - barH, W, 1080};
     auto blur = covers.find(850000 + sel);
     if (barStyle == 1 && blur != covers.end() && blur->second) {
-        D2D1_SIZE_F z = blur->second->GetSize();
-        rt->DrawBitmap(blur->second, r, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1::RectF(0, z.height * .85f, z.width, z.height));
+        D2D1_RECT_F src, dst; bgRects(blur->second, W, src, dst);
+        rt->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED);
+        rt->DrawBitmap(blur->second, dst, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src);
+        rt->PopAxisAlignedClip();
     }
     if (b) rt->FillRectangle(r, b);
+    if (barStyle == 1 && b) {
+        ID2D1GradientStopCollection* st = 0; ID2D1LinearGradientBrush* gr = 0;
+        D2D1_GRADIENT_STOP stops[2] = {{0, D2D1::ColorF(1, 1, 1, .14f)}, {1, D2D1::ColorF(1, 1, 1, 0)}};
+        if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &st)) &&
+            SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({0, r.top}, {0, r.top + barH / 2.f}), st, &gr)))
+            rt->FillRectangle({0, r.top, W, r.top + barH / 2.f}, gr);
+        drop(gr); drop(st);
+        b->SetColor(D2D1::ColorF(1, 1, 1, .28f)); rt->FillRectangle({0, r.top, W, r.top + 1}, b);
+    }
     drop(b);
 }
 static ULONGLONG unixNow() {
@@ -319,26 +347,71 @@ static wstring played(int i) {
 static wstring folderSetting(), keySaved(const wchar_t*);
 struct Opt { const wchar_t* label; const wchar_t* key; int* v; int lo, hi, step, tab; const wchar_t** names; };
 static const Opt opts[] = {
-    {L"Games folder (A to choose)",0,0,0,0,0,0,0}, {L"Hide mouse on controller",L"hidemouse",&hideMouse,0,1,1,0,onNames}, {L"Bottom gradient %",L"gradient",&shade,0,100,10,0,0},
-    {L"Covers per row",L"columns",&columns,5,10,1,1,0}, {L"Corner radius",L"corner",&corner,0,40,2,1,0}, {L"Vertical cover ratio",L"tallratio",&tallAR,0,3,1,1,tallNames},
-    {L"Horizontal cover",L"horizontal",&horizontal,0,1,1,1,onNames}, {L"Horizontal cover ratio",L"wideratio",&wideAR,0,3,1,1,wideNames}, {L"Selector on the left",L"leftlock",&leftLock,0,1,1,1,onNames},
-    {L"Loop game list",L"loop",&looping,0,1,1,1,onNames}, {L"Selector glow",L"glow",&glow,0,10,1,1,0}, {L"Selector thickness",L"thickness",&thick,1,10,1,1,0},
-    {L"Cover spacing",L"spacing",&spacing,0,60,4,1,0}, {L"Selector colour",L"selcolor",&selColor,0,3,1,1,selNames}, {L"Glow direction",L"glowdir",&glowDir,0,8,1,1,glowNames}, {L"Glow distance",L"glowdist",&glowDist,0,30,2,1,0},
-    {L"Shadow direction",L"shadowdir",&shadowDir,0,7,1,1,dirNames}, {L"Shadow distance",L"shadowdist",&shadowDist,0,30,2,1,0},
-    {L"Background fit",L"bgmode",&bgMode,0,2,1,2,modeNames}, {L"Background height %",L"bgheight",&bgHeight,40,100,5,2,0}, {L"Logo on main screen",L"logo",&showLogo,0,1,1,2,onNames}, {L"Logo size %",L"logosize",&logoSize,50,200,10,2,0},
-    {L"Vertical cover max width",L"maxcover",&maxCover,200,1200,100,3,0}, {L"Horizontal cover max width",L"maxwide",&maxWide,460,1840,115,3,0}, {L"Background max width",L"maxbg",&maxBg,1280,3840,320,3,0},
-    {L"Logo max width",L"maxlogo",&maxLogo,200,1600,100,3,0}, {L"Icon max width",L"maxicon",&maxIcon,64,512,64,3,0},
-    {L"SteamGridDB key (A to type)",L"sgdb:key",0,0,0,0,3,0}, {L"IGDB client ID (A to type)",L"igdb:id",0,0,0,0,3,0}, {L"IGDB client secret (A to type)",L"igdb:secret",0,0,0,0,3,0},
-    {L"Hint all caps",L"hintcaps",&hintCaps,0,1,1,4,onNames}, {L"Hint text shadow",L"hintshadow",&hintShadow,0,1,1,4,onNames}, {L"Hide games left of wide cover",L"hideleft",&hideLeft,0,1,1,4,onNames},
-    {L"Home button width",L"btnw",&btnW,150,600,10,4,0}, {L"Home button corner",L"btnround",&btnRound,0,30,2,4,0}, {L"Mirror on selected",L"mirrorsel",&mirSel,0,1,1,4,onNames}, {L"Mirror on other covers",L"mirrorall",&mirAll,0,1,1,4,onNames},
-    {L"Hint bar background",L"barstyle",&barStyle,0,3,1,4,barNames}, {L"Hint bar height",L"barheight",&barH,40,100,3,4,0}, {L"Hint icon size %",L"iconsize",&iconPct,60,180,10,4,0}, {L"Hint text size",L"hintsize",&hintSize,12,34,1,4,0}, {L"Hint text bold",L"hintbold",&hintBold,0,1,1,4,onNames},
-     {L"Scroll curve (A to edit)",L"c0",0,0,0,0,5,0}, {L"Background curve (A)",L"c1",0,0,0,0,5,0}, {L"Logo curve (A)",L"c2",0,0,0,0,5,0}, {L"Menu curve (A)",L"c3",0,0,0,0,5,0},
-    {L"Cover widen curve (A)",L"c4",0,0,0,0,5,0}, {L"Cover widen ms",L"growms",&growMs,0,800,20,5,0}, {L"Cover shrink curve (A)",L"c5",0,0,0,0,5,0}, {L"Cover shrink ms",L"shrinkms",&shrinkMs,0,800,20,5,0},
-    {L"Scroll time ms (0 = off)",L"scms",&scMs,0,800,20,5,0},
-    {L"Background style",L"bgstyle",&bgStyle,0,1,1,5,bgNames},  {L"Background time ms",L"bgms",&bgMs,0,1500,50,5,0},
-    {L"Logo style",L"lgstyle",&lgStyle,0,3,1,5,logoNames},  {L"Logo time ms",L"lgms",&lgMs,0,1000,25,5,0},
-     {L"Menu time ms",L"mnms",&mnMs,0,600,20,5,0}, {L"Wide cover fade ms",L"artms",&artMs,0,600,20,5,0}};
-static const wchar_t* setTabs[] = {L"General", L"Covers", L"Background", L"Downloads", L"Interface", L"Animation"};
+    {L"Games folder (A to choose)",0,0,0,0,0,0,0},
+    {L"Hide mouse on controller",L"hidemouse",&hideMouse,0,1,1,0,onNames},
+    {L"SteamGridDB key (A to type)",L"sgdb:key",0,0,0,0,0,0},
+    {L"IGDB client ID (A to type)",L"igdb:id",0,0,0,0,0,0},
+    {L"IGDB client secret (A to type)",L"igdb:secret",0,0,0,0,0,0},
+    {L"Covers per row",L"columns",&columns,5,10,1,1,0},
+    {L"Spacing",L"spacing",&spacing,0,60,4,1,0},
+    {L"Corner radius",L"corner",&corner,0,40,2,1,0},
+    {L"Vertical ratio",L"tallratio",&tallAR,0,3,1,1,tallNames},
+    {L"Horizontal cover",L"horizontal",&horizontal,0,1,1,1,onNames},
+    {L"Horizontal ratio",L"wideratio",&wideAR,0,3,1,1,wideNames},
+    {L"Selector on the left",L"leftlock",&leftLock,0,1,1,1,onNames},
+    {L"Hide games left of wide cover",L"hideleft",&hideLeft,0,1,1,1,onNames},
+    {L"Loop game list",L"loop",&looping,0,1,1,1,onNames},
+    {L"Selector colour",L"selcolor",&selColor,0,3,1,2,selNames},
+    {L"Selector thickness",L"thickness",&thick,1,10,1,2,0},
+    {L"Glow strength",L"glow",&glow,0,10,1,2,0},
+    {L"Glow direction",L"glowdir",&glowDir,0,8,1,2,glowNames},
+    {L"Glow distance",L"glowdist",&glowDist,0,30,2,2,0},
+    {L"Shadow direction",L"shadowdir",&shadowDir,0,7,1,2,dirNames},
+    {L"Shadow distance",L"shadowdist",&shadowDist,0,30,2,2,0},
+    {L"Mirror: selected cover",L"mirrorsel",&mirSel,0,1,1,2,onNames},
+    {L"Mirror: other covers",L"mirrorall",&mirAll,0,1,1,2,onNames},
+    {L"Fit",L"bgmode",&bgMode,0,2,1,3,modeNames},
+    {L"Custom height %",L"bgheight",&bgHeight,40,100,5,3,0},
+    {L"Bottom gradient %",L"gradient",&shade,0,100,10,3,0},
+    {L"Logo on main screen",L"logo",&showLogo,0,1,1,4,onNames},
+    {L"Logo size %",L"logosize",&logoSize,50,200,10,4,0},
+    {L"Play button width",L"btnw",&btnW,150,600,10,4,0},
+    {L"Button corner",L"btnround",&btnRound,0,30,2,4,0},
+    {L"Background",L"barstyle",&barStyle,0,3,1,5,barNames},
+    {L"Height",L"barheight",&barH,40,100,3,5,0},
+    {L"Icon size %",L"iconsize",&iconPct,60,180,10,5,0},
+    {L"Text size",L"hintsize",&hintSize,12,34,1,5,0},
+    {L"Bold",L"hintbold",&hintBold,0,1,1,5,onNames},
+    {L"All caps",L"hintcaps",&hintCaps,0,1,1,5,onNames},
+    {L"Text shadow",L"hintshadow",&hintShadow,0,1,1,5,onNames},
+    {L"Scroll: curve (A to edit)",L"c0",0,0,0,0,6,0},
+    {L"Scroll: time ms",L"scms",&scMs,0,800,10,6,0},
+    {L"Cover widen: curve",L"c4",0,0,0,0,6,0},
+    {L"Cover widen: time ms",L"growms",&growMs,0,800,10,6,0},
+    {L"Cover shrink: curve",L"c5",0,0,0,0,6,0},
+    {L"Cover shrink: time ms",L"shrinkms",&shrinkMs,0,800,10,6,0},
+    {L"Wide art: fade ms",L"artms",&artMs,0,600,20,6,0},
+    {L"Background: curve",L"c1",0,0,0,0,6,0},
+    {L"Background: time ms",L"bgms",&bgMs,0,1500,50,6,0},
+    {L"Background: style",L"bgstyle",&bgStyle,0,1,1,6,bgNames},
+    {L"Logo: curve",L"c2",0,0,0,0,6,0},
+    {L"Logo: time ms",L"lgms",&lgMs,0,1000,25,6,0},
+    {L"Logo: style",L"lgstyle",&lgStyle,0,3,1,6,logoNames},
+    {L"Menus: curve",L"c3",0,0,0,0,6,0},
+    {L"Menus: time ms",L"mnms",&mnMs,0,600,20,6,0},
+    {L"Vertical cover max width",L"maxcover",&maxCover,200,1200,100,7,0},
+    {L"Horizontal cover max width",L"maxwide",&maxWide,460,1840,115,7,0},
+    {L"Background max width",L"maxbg",&maxBg,1280,3840,320,7,0},
+    {L"Logo max width",L"maxlogo",&maxLogo,200,1600,100,7,0},
+    {L"Icon max width",L"maxicon",&maxIcon,64,512,64,7,0},
+    {L"Details from",L"p0",&pref[0],0,2,1,8,detailNames},
+    {L"Vertical cover from",L"p1",&pref[1],0,2,1,8,srcNames},
+    {L"Horizontal cover from",L"p2",&pref[2],0,2,1,8,srcNames},
+    {L"Background from",L"p3",&pref[3],0,2,1,8,srcNames},
+    {L"Logo from",L"p4",&pref[4],0,1,1,8,srcNames},
+    {L"Icon from",L"p5",&pref[5],0,0,1,8,srcNames},
+    {L"Preferred resolution",L"res",&resPref,0,2,1,8,resNames},};
+static const wchar_t* setTabs[] = {L"General", L"Covers", L"Effects", L"Background", L"Home", L"Hint bar", L"Animation", L"Images", L"Auto get"};
 static int optStart() { int i = 0; while (opts[i].tab < stab) i++; return i; }
 static int optCount() { int n = 0; for (auto& o : opts) n += o.tab == stab; return n; }
 static void scanFolder(), chooseFolder(), addDialog(), openExeList(), removeGame(), openNew(const wstring&);
@@ -346,7 +419,7 @@ static bool isRemoved(const wstring& id);
 static std::vector<int> queue;
 static bool autoBusy;
 static void drawScrape(float W, ID2D1SolidColorBrush* b);
-static void scrapeCommit(), scrapeConfirm(), scrapeNav(int, int), scrape(), fetchWeather(), autoDownload(int, wstring), scrollArt(int);
+static void scrapeCommit(), scrapeConfirm(), scrapeNav(int, int), scrape(), fetchWeather(), autoDownload(int, wstring, int), scrollArt(int);
 static void paint(RECT dirty) {
     RECT rc; GetClientRect(win, &rc);
     // Software target: artwork stays in system memory, not in VRAM.
@@ -459,6 +532,7 @@ static void paint(RECT dirty) {
             }
         } else {
             const float step = (W - 160 + spacing) / columns, cw = step - spacing, ch = cw * tallRatio[tallAR], y = 920 - ch;
+            hintBar(W);
             ID2D1GradientStopCollection* st = 0; ID2D1LinearGradientBrush* gr = 0;
             D2D1_GRADIENT_STOP stops[2] = {{0, D2D1::ColorF(0, 0)}, {1, D2D1::ColorF(0, shade / 100.f)}};
             if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &st)) &&
@@ -553,7 +627,6 @@ static void paint(RECT dirty) {
             float x = cr.left + 12;
             text(g.f[0], 20, true, 0xf5f5f5, {x - 12, y + ch + 28, x + 420, y + ch + 60}, titleT);
             text(played(sel), 16, false, 0xbbbbbb, {x - 12, y + ch + 56, x + 420, y + ch + 80}, titleT);
-            hintBar(W);
             hint(80, Btn::Guide, L"Menu");
             float h = hint(W - 660 * std::max({1.f, iconPct / 100.f, hintSize / 20.f}), Btn::X, L"Play");
             h = hint(h, Btn::A, L"Details");
@@ -564,8 +637,8 @@ static void paint(RECT dirty) {
     }
     if (state == MENU) {
         box({0, 0, W, 1080}, 0, .7f * page);
-        const wchar_t* names[] = {L"Resume", L"Settings", L"Add game", L"Scan games folder", L"Minimize", L"Exit launcher"};
-        for (int i = 0; i < 6; i++) {
+        const wchar_t* names[] = {L"Resume", L"Settings", L"Update metadata", L"Add game", L"Scan games folder", L"Minimize", L"Exit launcher"};
+        for (int i = 0; i < 7; i++) {
             float y = 380 + i * 80.f + (1 - page) * 40;
             if (i == item) box({W / 2 - 220, y, W / 2 + 220, y + 66}, accent, page);
             text(names[i], 30, true, i == item ? 0x141414 : 0xf5f5f5, {W / 2 - 190, y + 12, W / 2 + 220, y + 66});
@@ -671,16 +744,29 @@ static void paint(RECT dirty) {
         if (tab == 2) text(L"A picks an image file", 20, false, 0xbbbbbb, {W - 440, 1031, W, 1062});
     }
     if (state == SCRAPE) drawScrape(W, b);
+    if (state == UPDATE) {
+        box({0, 0, W, 1080}, 0x1c1c1c, .97f);
+        text(pickGames ? L"Choose games (A marks, B done)" : L"Update metadata", 36, true, 0xf5f5f5, {80, 30, W - 600, 90});
+        int total = pickGames ? (int)games.size() : 8, first = std::max(0, item - 14);
+        for (int i = first; i < total && i < first + 16; i++) {
+            float y = 120 + (i - first) * 54.f;
+            wstring v = pickGames ? (marked[i] ? L"[x]  " : L"[  ]  ") + games[i].f[0] : i < 6 ? (upMask >> i & 1 ? L"[x]  " : L"[  ]  ") + wstring(partNames[i])
+                        : i == 6 ? L"Games:  < " + wstring(scopeNames[upScope]) + L" >" : L"Start";
+            box({80, y, 900, y + 48}, i == item ? accent : 0x2b2b2b, 1);
+            text(v, 22, false, i == item ? 0x141414 : 0xf5f5f5, {100, y + 10, 900, y + 46});
+        }
+        hint(80, Btn::B, L"Back");
+    }
     if (state == SETTINGS) {
         box({0, 0, W, 1080}, 0x1c1c1c, .97f);
         text(L"Settings", 36, true, 0xf5f5f5, {80, 30, W - 200, 90});
         drawButton(rt, dw, Btn::LB, 80, 130);
-        for (int i = 0; i < 6; i++) {
-            float x = 140 + i * 190.f;
+        for (int i = 0; i < 9; i++) {
+            float x = 140 + i * 185.f;
             if (i == stab) box({x, 154, x + 170, 158}, accent, 1);
-            text(setTabs[i], 28, i == stab, i == stab ? accent : 0xbbbbbb, {x, 112, x + 190, 150});
+            text(setTabs[i], 24, i == stab, i == stab ? accent : 0xbbbbbb, {x, 112, x + 190, 150});
         }
-        drawButton(rt, dw, Btn::RB, 1290, 130);
+        drawButton(rt, dw, Btn::RB, 1830, 130);
         for (int i = 0; i < optCount(); i++) {
             const Opt& o = opts[optStart() + i];
             float y = 170 + i * (optCount() > 15 ? 48.f : 54.f);
@@ -708,12 +794,13 @@ static void paint(RECT dirty) {
             text(L"D-pad moves point   LB/RB other point   X preset   B done   (mouse drag works)", 20, false, 0xdddddd, {x0 - 140, 900, x0 + 700, 940});
         }
     }
-    if (state == BROWSE) {
+    if (state != LAUNCHING) {
         wchar_t day[40] = L""; GetDateFormatEx(LOCALE_NAME_INVARIANT, 0, 0, L"ddd, MMM d, yyyy", day, 40, 0);
-        text(weather, 28, false, 0xf5f5f5, {W - 560, 40, W - 420, 90});
-        text(clock, 34, true, 0xffffff, {W - 405, 34, W - 290, 90});
-        text(day, 26, false, 0xf5f5f5, {W - 275, 42, W, 90});
-    } else if (state != LAUNCHING) text(clock, 30, true, 0xf5f5f5, {W - 150, 36, W, 90});
+        text(weather, 26, false, 0xf5f5f5, {W - 520, 40, W - 390, 80});
+        text(clock, 26, false, 0xf5f5f5, {W - 370, 40, W - 280, 80});
+        text(day, 26, false, 0xf5f5f5, {W - 260, 40, W, 80});
+    }
+    if (state == BROWSE && !queue.empty()) text(L"Updating metadata: " + std::to_wstring(queue.size()) + L" left", 20, false, 0xf5f5f5, {80, 40, 700, 80});
     drop(b);
     page = rawPage; titleT = rawTitle;
     rt->PopAxisAlignedClip();
@@ -723,7 +810,7 @@ static void onTop(bool top) { SetWindowPos(win, top ? HWND_TOPMOST : HWND_NOTOPM
 static void go(State s) { full = false; descScroll = 0; removeAsk = false; exePick = -1; state = s; page = 0; item = 0; onTop(s == LAUNCHING); redraw(); }
 static void move(int d) {
     if (games.empty()) return;
-    if (state == MENU || state == OPTIONS) { int c = state == OPTIONS ? (removeAsk ? 2 : 5) : 6; item = (item + (d > 0 ? 1 : c - 1)) % c; redraw(); return; }
+    if (state == MENU || state == OPTIONS) { int c = state == OPTIONS ? (removeAsk ? 2 : 5) : 7; item = (item + (d > 0 ? 1 : c - 1)) % c; redraw(); return; }
     if (state != BROWSE) return;
     int next = sel;
     if (!looping) pos = next = std::max(0, std::min((int)games.size() - 1, sel + d));
@@ -938,9 +1025,14 @@ static void presetCurve() {
     std::copy(presetPts[n], presetPts[n] + 4, curves[editCurve]); saveCurve(editCurve); redraw();
 }
 static void setTab(int d) { if (editCurve >= 0) { point = !point; redraw(); return; } if (editing) return;
-    if (state == SETTINGS) { stab = (stab + d + 6) % 6; item = 0; redraw(); return; }
+    if (state == SETTINGS) { stab = (stab + d + 9) % 9; item = 0; redraw(); return; }
     if (state != EDIT || editing || popup >= 0) return; tab = (tab + d + 4) % 4; item = 0; grab = false; if (tab == 3) readHsv(); redraw(); }
 static void nav(int dx, int dy) {
+    if (state == UPDATE) {
+        int total = pickGames ? (int)games.size() : 8;
+        if (dy) item = (item + dy + total) % total; else if (!pickGames && item == 6) upScope = (upScope + dx + 4) % 4;
+        redraw(); return;
+    }
     if (editCurve >= 0) { moveCurve(dx * 4, -dy * 4); return; }
     if (state == BROWSE) {
         if (dy) { zone = dy < 0 ? 0 : -1; redraw(); return; }
@@ -995,7 +1087,22 @@ static void play() {
     if (games[sel].f[7].empty() && games[sel].f[4].empty()) queue.push_back(sel);
     record(sel, 0); playing = sel; playStart = unixNow();
 }
+static void startUpdate() {
+    for (int i = 0; i < (int)games.size(); i++) {
+        const Game& g = games[i];
+        bool use = upScope == 0 || (upScope == 1 && (g.f[4].empty() || g.f[5].empty() || g.f[20].empty())) || (upScope == 2 && i == sel) || (upScope == 3 && i < (int)marked.size() && marked[i]);
+        if (use && upMask) queue.push_back(i | upMask << 20);
+    }
+    go(BROWSE);
+}
 static void confirm() {
+    if (state == UPDATE) {
+        if (pickGames) marked[item] = !marked[item];
+        else if (item < 6) upMask ^= 1 << item;
+        else if (item == 6 && upScope == 3) { marked.resize(games.size()); pickGames = 1; item = 0; }
+        else if (item == 7) startUpdate();
+        redraw(); return;
+    }
     if (state == DETAILS) { if (item == 0) play(); else if (item == 1) { full = !full; redraw(); } else go(OPTIONS); return; }
     if (state == SETTINGS) { const Opt& o = opts[optStart() + item];
         if (!o.v && o.key && o.key[0] == L'c') { editCurve = o.key[1] - L'0'; point = 0; redraw(); }
@@ -1036,12 +1143,13 @@ static void confirm() {
         else { draft = games[sel].f[fields[tabStart() + item].col]; editing = true; redraw(); }
     }
     else if (state == MENU) {
-        if (item == 5) DestroyWindow(win);
+        if (item == 6) DestroyWindow(win);
         else if (item == 1) go(SETTINGS);
-        else { int was = item; go(BROWSE); if (was == 2) addDialog(); if (was == 3) scanFolder(); if (was == 4) ShowWindow(win, SW_MINIMIZE); }
+        else if (item == 2) { pickGames = 0; go(UPDATE); }
+        else { int was = item; go(BROWSE); if (was == 3) addDialog(); if (was == 4) scanFolder(); if (was == 5) ShowWindow(win, SW_MINIMIZE); }
     }
 }
-static void back() { if (editCurve >= 0) { editCurve = -1; redraw(); } else if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
+static void back() { if (state == UPDATE) { if (pickGames) { pickGames = 0; item = 6; redraw(); } else go(MENU); } else if (editCurve >= 0) { editCurve = -1; redraw(); } else if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
 // The launching screen stays until another window fills the screen.
 static void watchLaunch() {
     ULONGLONG now = GetTickCount64();
@@ -1072,7 +1180,8 @@ static void poll() {
         // A starter that exits at once is not the game closing.
         if (state == PLAYING) { if (playing >= 0) record(playing, unixNow() - playStart); playing = -1; show(); }
     }
-    if (!queue.empty() && !autoBusy) { int q = queue.front(); queue.erase(queue.begin()); autoDownload(q, games[q].f[0]); }
+    if (!queue.empty() && !autoBusy) { int q = queue.front() & 0xfffff, mask = queue.front() >> 20; queue.erase(queue.begin());
+        if (q < (int)games.size()) autoDownload(q, games[q].f[0], mask ? mask : 63); }
     if (state == LAUNCHING) { watchLaunch(); redraw(); }
     if (state == PLAYING || IsIconic(win)) return;
     if (!games.empty()) {
@@ -1107,7 +1216,7 @@ static void poll() {
                 }
                 return false; }()) {}
             else if ((state == DETAILS || (state == BROWSE && showLogo)) && !covers.count(200000 + sel) && !games[sel].f[20].empty()) request(200000 + sel, games[sel].f[20], (UINT)(560 * k), 0);
-            else if ((state == DETAILS || barStyle == 1) && !covers.count(850000 + sel) && !games[sel].f[5].empty()) request(850000 + sel, games[sel].f[5], 96, 54);
+            else if ((state == DETAILS || barStyle == 1) && !covers.count(850000 + sel) && !games[sel].f[5].empty()) request(850000 + sel, games[sel].f[5], 96, 0);
             else for (int o = 0; o <= 2 * columns + 8; o++) {  // visible first, then neighbours
                 int m = columns + 2, i = (int)c + (o < m ? o : o % 2 ? (o - m + 1) / 2 + m - 1 : -(o - m + 2) / 2);
                 if (looping) i = wrap(i);
