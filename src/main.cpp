@@ -114,7 +114,7 @@ static float ip = 1;
 static int scMode, defCurves[7][4];
 static int btnH = 72, bThick = 4, bGlow = 5, bSel, hintPad = 34, hintMask[5] = {1, 1, 1, 1, 1}, ringW = 5, ringLine = 1;
 static float holdP;
-static int selGap = 1, btnGap = 1, playAero, detGrad, cardAero, cardTone, cardGrad;
+static int selGap = 1, btnGap = 1, playAero, detGrad, detLeft, cardAero, cardTone, cardGrad;
 static float trans;
 static int aeroTone = 0, aeroLeft, triSize = 100, triGap = 16, titleMX, titleMY, titleGap, subMode;
 static const wchar_t* subNames[] = {L"Genre", L"Developer and year"};
@@ -523,7 +523,7 @@ static const Opt opts[] = {
     {L"Logo resolution",L"res4",&resP[4],0,2,1,8,resNames},
     {L"Icon resolution",L"res5",&resP[5],0,2,1,8,resNames},
     {L"Text element",L"telem",&tElem,0,6,1,9,elemNames}, {L"Font variant",L"tvar",0,0,0,0,9,0}, {L"Font",L"tfont",0,0,0,0,9,0}, {L"Size %",L"tsize",&tSize,60,160,5,9,0}, {L"Shadow distance",L"tshadow",&tShadow,0,8,1,9,0}, {L"Shadow strength %",L"talpha",&tAlpha,0,100,5,9,0},
-    {L"Play button aero outline",L"playaero",&playAero,0,1,1,10,onNames}, {L"Gradients on details page",L"detgrad",&detGrad,0,1,1,10,onNames}, {L"Aero detail cards",L"cardaero",&cardAero,0,1,1,10,onNames},
+    {L"Play button aero outline",L"playaero",&playAero,0,1,1,10,onNames}, {L"Bottom gradient on details",L"detgrad",&detGrad,0,1,1,10,onNames}, {L"Left gradient on details",L"detleft",&detLeft,0,1,1,10,onNames}, {L"Aero detail cards",L"cardaero",&cardAero,0,1,1,10,onNames},
     {L"Card blur brightness",L"cardtone",&cardTone,-80,80,5,10,0}, {L"Cards follow gradients",L"cardgrad",&cardGrad,0,1,1,10,onNames}};
 static const wchar_t* setTabs[] = {L"General", L"Covers", L"Effects", L"Background", L"Home", L"Hint bar", L"Animation", L"Images", L"Auto get", L"Text", L"Details"};
 static int optStart() { int i = 0; while (opts[i].tab < stab) i++; return i; }
@@ -674,23 +674,23 @@ static void homeButtons(float W, float top, ID2D1SolidColorBrush* b) {
             
     fam = 0;
 }
-static void drawShade(float W, float alpha) {
-    if (alpha <= 0) return;
+static void drawShade(float W, float botK, float leftK) {
+    const int sb = (int)(shade * botK), sl = (int)(leftShade * leftK);
     const float y = 920 - ((W - 160 + spacing) / columns - spacing) * tallRatio[tallAR];
-    int mk = shade + leftShade * 101 + (int)y * 10201;
+    int mk = sb + sl * 101 + (int)y * 10201;
             if (mk != maskKey || !mask) {
                 drop(mask); maskKey = mk;
                 std::vector<BYTE> m(192 * 108 * 4, 0);
                 float top = y - 200;
                 for (int v = 0; v < 108; v++) for (int u = 0; u < 192; u++) {
-                    float below = std::max(0.f, std::min(1.f, (v * 10.f - top) / (1070 - top))) * shade / 100.f;
+                    float below = std::max(0.f, std::min(1.f, (v * 10.f - top) / (1070 - top))) * sb / 100.f;
                     float side = std::max(0.f, 1 - u / (192 * .5f));
-                    m[(v * 192 + u) * 4 + 3] = (BYTE)(255 * std::max(below, side * side * (3 - 2 * side) * leftShade / 100.f));
+                    m[(v * 192 + u) * 4 + 3] = (BYTE)(255 * std::max(below, side * side * (3 - 2 * side) * sl / 100.f));
                 }
                 rt->CreateBitmap(D2D1::SizeU(192, 108), m.data(), 192 * 4,
                     D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), &mask);
             }
-            if (mask) rt->DrawBitmap(mask, D2D1::RectF(0, 0, W, 1080), alpha);
+            if (mask) rt->DrawBitmap(mask, D2D1::RectF(0, 0, W, 1080));
 }
 // Top of the button row, gliding between the home and details positions.
 static float rowTop(float W) {
@@ -712,6 +712,37 @@ static void ringAround(ID2D1SolidColorBrush* b, D2D1_RECT_F r, float rad, int ga
     const UINT32 sc[] = {0xffffff, accent, 0x000000, 0xe3c04f};
     b->SetColor(D2D1::ColorF(sc[colour])); rt->DrawRoundedRectangle(at(base, 0, 0), b, (float)th);
 }
+static void drawCards(float W, float e, ID2D1SolidColorBrush* b) {
+    const Game& g = games[sel];
+    const float mid = W * .515f, top = 700 + (1 - e) * 420;
+            auto card = [&](D2D1_RECT_F r) {
+                if (cardAero) { aeroFill(W, {r, 20, 20}, cardTone, cardGrad != 0); return; }
+                b->SetColor(D2D1::ColorF(0x0c0e12, .72f * e)); rt->FillRoundedRectangle({r, 20, 20}, b);
+                b->SetColor(D2D1::ColorF(0xffffff, .12f * e)); rt->DrawRoundedRectangle({r, 20, 20}, b, 1);
+            };
+            card({32, top, mid, top + 290}); card({mid + 26, top, W - 32, top + 290});
+            fam = 0;
+            wstring info = played(sel); size_t cut = info.find(L"  \u2022  ");
+            text(L"PLAY TIME", 17, true, 0x9aa0a6, {66, top + 26, 300, top + 52});
+            text(info.substr(7, cut - 7), 38, true, 0xffffff, {66, top + 56, 300, top + 110});
+            text(L"LAST PLAYED", 17, true, 0x9aa0a6, {318, top + 26, mid - 20, top + 52});
+            text(info.substr(cut + 5), 38, true, 0xffffff, {318, top + 56, mid - 20, top + 110});
+            D2D1_RECT_F area = {66, top + 122, mid - 34, top + 268};
+            rt->PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_ALIASED);
+            text(g.f[7], 20, false, 0xdde1e6, {area.left, area.top - descScroll, area.right, area.top - descScroll + 3000});
+            rt->PopAxisAlignedClip();
+            text(L"TIME TO BEAT  (IGDB)", 17, true, 0x9aa0a6, {mid + 60, top + 26, W - 60, top + 52});
+            wchar_t tv[64]; GetPrivateProfileStringW(L"ttb", games[sel].id.c_str(), L"", tv, 64, (data() + L"ttb.ini").c_str());
+            int secs[3] = {0, 0, 0}; swscanf(tv, L"%d,%d,%d", secs, secs + 1, secs + 2);
+            const wchar_t* heads[] = {L"HASTILY", L"NORMALLY", L"COMPLETELY"};
+            for (int i = 0; i < 3; i++) {
+                float x = mid + 60 + i * 200.f; wchar_t n[16] = L"-";
+                if (secs[i]) wsprintfW(n, L"%d.%d h", secs[i] / 3600, secs[i] % 3600 / 360);
+                text(heads[i], 16, true, 0x9aa0a6, {x, top + 66, x + 195, top + 90});
+                text(n, 38, true, i ? 0xffffff : accent, {x, top + 96, x + 195, top + 150});
+            }
+            if (!secs[0] && !secs[1] && !secs[2]) text(*tv ? L"No times listed for this game" : L"Needs IGDB keys; loads when opened", 20, false, 0xbbbbbb, {mid + 60, top + 170, W - 60, top + 200});
+            }
 static void paint(RECT dirty) {
     RECT rc; GetClientRect(win, &rc);
     // Software target: artwork stays in system memory, not in VRAM.
@@ -764,56 +795,12 @@ static void paint(RECT dirty) {
             int dots = (int)(GetTickCount64() / 400 % 4);
             text(L"Launching" + wstring(dots, L'.'), 24, false, accent, {80, 960, W, 1000});
             hintsRight(W, {{Btn::B, L"Back", -1}});
-        } else if (state == DETAILS) {
-            const float by0 = rowTop(W), ly = by0 - 32 - genreHeight(), o = (1 - page) * 30;
-            drawShade(W, detGrad ? 1.f : 1 - ease(3, trans));
-            fam = 1;
-            auto lg = covers.find(200000 + sel);
-            if (lg != covers.end() && lg->second) {
-                D2D1_SIZE_F z = lg->second->GetSize();
-                float ls = logoSize / 100.f, hh = ls * std::min(160.f, 460 * z.height / z.width), ww = hh * z.width / z.height;
-                rt->DrawBitmap(lg->second, D2D1::RectF(80, ly - hh, 80 + ww, ly), page);
-            } else text(g.f[0], 56, true, 0xf5f5f5, {80, ly - 76, W - 80, ly});
-            fam = 2; text(subLine(sel), 22, true, accent, {80, ly + 16, W - 80, ly + 70});
-            homeButtons(W, by0, b);
-            D2D1_RECT_F fr = btnRect(item, by0); float rr = std::min((float)btnRound, btnH / 2.f);
-            ringAround(b, fr, rr, btnGap, bThick, bGlow, bSel);
-            const float mid = W * .515f, top = 700 + o;
-            auto card = [&](D2D1_RECT_F r) {
-                if (cardAero) { aeroFill(W, {r, 20, 20}, cardTone, cardGrad != 0); return; }
-                b->SetColor(D2D1::ColorF(0x0c0e12, .72f * page)); rt->FillRoundedRectangle({r, 20, 20}, b);
-                b->SetColor(D2D1::ColorF(0xffffff, .12f * page)); rt->DrawRoundedRectangle({r, 20, 20}, b, 1);
-            };
-            card({32, top, mid, top + 290}); card({mid + 26, top, W - 32, top + 290});
-            fam = 0;
-            wstring info = played(sel); size_t cut = info.find(L"  \u2022  ");
-            text(L"PLAY TIME", 17, true, 0x9aa0a6, {66, top + 26, 300, top + 52});
-            text(info.substr(7, cut - 7), 38, true, 0xffffff, {66, top + 56, 300, top + 110});
-            text(L"LAST PLAYED", 17, true, 0x9aa0a6, {318, top + 26, mid - 20, top + 52});
-            text(info.substr(cut + 5), 38, true, 0xffffff, {318, top + 56, mid - 20, top + 110});
-            D2D1_RECT_F area = {66, top + 122, mid - 34, top + 268};
-            rt->PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_ALIASED);
-            text(g.f[7], 20, false, 0xdde1e6, {area.left, area.top - descScroll, area.right, area.top - descScroll + 3000});
-            rt->PopAxisAlignedClip();
-            text(L"TIME TO BEAT  (IGDB)", 17, true, 0x9aa0a6, {mid + 60, top + 26, W - 60, top + 52});
-            wchar_t tv[64]; GetPrivateProfileStringW(L"ttb", games[sel].id.c_str(), L"", tv, 64, (data() + L"ttb.ini").c_str());
-            int secs[3] = {0, 0, 0}; swscanf(tv, L"%d,%d,%d", secs, secs + 1, secs + 2);
-            const wchar_t* heads[] = {L"HASTILY", L"NORMALLY", L"COMPLETELY"};
-            for (int i = 0; i < 3; i++) {
-                float x = mid + 60 + i * 200.f; wchar_t n[16] = L"-";
-                if (secs[i]) wsprintfW(n, L"%d.%d h", secs[i] / 3600, secs[i] % 3600 / 360);
-                text(heads[i], 16, true, 0x9aa0a6, {x, top + 66, x + 195, top + 90});
-                text(n, 38, true, i ? 0xffffff : accent, {x, top + 96, x + 195, top + 150});
-            }
-            if (!secs[0] && !secs[1] && !secs[2]) text(*tv ? L"No times listed for this game" : L"Needs IGDB keys; loads when opened", 20, false, 0xbbbbbb, {mid + 60, top + 170, W - 60, top + 200});
-            hintBar(W); aeroTop(W);
-            fam = 0;
-            if (hintMask[0]) hint((float)hintPad, Btn::Guide, L"Menu");
-            hintsRight(W, {{Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}});
         } else {
             const float step = (W - 160 + spacing) / columns, cw = step - spacing, ch = cw * tallRatio[tallAR], y = 920 - ch;
             hintBar(W);
-            drawShade(W, detGrad ? 1.f : 1 - ease(3, trans));
+            const float e = ease(3, trans), botK = detGrad ? 1.f : 1 - e;
+            drawShade(W, botK, detLeft ? 1.f : 1 - e);
+            if (botK < 1) box({0, 1080.f - barH, W, 1080}, 0, shade / 100.f * .95f * (1 - botK));
             
             int n = (int)games.size(), first = (int)std::floor(cam) - 1, last = first + columns + 3;
             if (!looping) { first = std::max(0, first); last = std::min(n, last); }
@@ -870,7 +857,10 @@ static void paint(RECT dirty) {
                 }
                 drop(bb);
             };
-            for (int i = first; i < last; i++) if (!(hideLeft && horizontal && i < pos)) { cover(i, place(i)); mirror(i, place(i)); }
+            D2D1_MATRIX_3X2_F base_; rt->GetTransform(&base_);
+            rt->SetTransform(D2D1::Matrix3x2F::Translation(0, e * 520) * base_);
+            if (e < 1) for (int i = first; i < last; i++) if (!(hideLeft && horizontal && i < pos)) { cover(i, place(i)); mirror(i, place(i)); }
+            rt->SetTransform(base_);
             D2D1_RECT_F r = place(pos);
             float rad = (float)corner;
             auto ring = [&](float out, float width, UINT32 c, float a) {
@@ -883,8 +873,9 @@ static void paint(RECT dirty) {
             auto square = [&](int n) { return btnRect(n + 1, by0); };
             homeButtons(W, by0, b);
             fam = 1;
-            if (zone >= 0) { r = zone ? square(zone - 1) : play_; rad = pr; }
-            if (zone >= 0) ringAround(b, r, rad, btnGap, bThick, bGlow, bSel); else ringAround(b, r, rad, selGap, thick, glow, selColor);
+            if (state == DETAILS) { r = btnRect(item, by0); rad = pr; }
+            else if (zone >= 0) { r = zone ? square(zone - 1) : play_; rad = pr; }
+            if (zone >= 0 || state == DETAILS) ringAround(b, r, rad, btnGap, bThick, bGlow, bSel); else ringAround(b, r, rad, selGap, thick, glow, selColor);
             float ly = rowTop(W) - 32 - genreHeight(); fam = 1;                     // logo and genre above the row, on the left
             auto lg = covers.find(200000 + sel);
             if (showLogo && lg != covers.end() && lg->second) {
@@ -896,16 +887,21 @@ static void paint(RECT dirty) {
             } else if (!showLogo || g.f[20].empty()) text(g.f[0], 56, true, 0xf5f5f5, {80, ly - 76, W - 80, ly}, titleT);
             fam = 2; text(subLine(sel), 22, true, accent, {80, ly + 16, W - 80, ly + 70}, titleT);
             float x = cr.left + 12;
-            fam = 1; text(g.f[0], 20, true, 0xf5f5f5, {x - 12 + titleMX, y + ch + 28 + titleMY, x + 620 + titleMX, y + ch + 66 + titleMY}, titleT);
-            fam = 6; text(played(sel), 16, false, 0xbbbbbb, {x - 12 + titleMX, y + ch + 56 + titleMY + titleGap, x + 620 + titleMX, y + ch + 90 + titleMY + titleGap}, titleT);
+            if (e < 1) {
+            fam = 1; text(g.f[0], 20, true, 0xf5f5f5, {x - 12 + titleMX, y + e * 520 + ch + 28 + titleMY, x + 620 + titleMX, y + e * 520 + ch + 66 + titleMY}, titleT * (1 - e));
+            fam = 6; text(played(sel), 16, false, 0xbbbbbb, {x - 12 + titleMX, y + e * 520 + ch + 56 + titleMY + titleGap, x + 620 + titleMX, y + e * 520 + ch + 90 + titleMY + titleGap}, titleT * (1 - e));
+            }
             fam = 1;
             aeroTop(W);
+            if (e > 0) { fam = 0; drawCards(W, e, b); }
+            fam = 0;
             if (hintMask[0]) hint((float)hintPad, Btn::Guide, L"Menu");
             std::vector<Hint> hs;
             if (hintMask[1]) hs.push_back({Btn::X, L"Play", -1});
             if (hintMask[2]) hs.push_back({Btn::A, L"Details", -1});
             if (hintMask[3]) { hs.push_back({Btn::LT, L"", -1}); hs.push_back({Btn::RT, L"Jump", -1}); }
             if (hintMask[4]) hs.push_back({Btn::Menu, L"Options", -1});
+            if (state == DETAILS) hs = {{Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}};
             hintsRight(W, hs);
         }
     }
@@ -1704,7 +1700,7 @@ static void poll() {
         bool row = std::abs(c - cam) > .003f || std::abs(x - selX) > .003f || titleT < 1;
         bool whole = fade < 1 || page < 1;
         if (GetTickCount64() - wideAt < 200) row = true;
-        animating = row || whole;
+        animating = row || whole || ((state == BROWSE || state == DETAILS) && trans != (state == DETAILS ? 1.f : 0.f));
         if (!scMode) {
             float a = scMs ? 1 - std::exp(-dt / (scMs * .22f)) : 1;    // 250 ms = the original feel
             selX = std::abs(x - selX) > .003f ? selX + (x - selX) * a : x;
