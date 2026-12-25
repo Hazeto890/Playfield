@@ -392,5 +392,5 @@ static void drawScrape(float W, ID2D1SolidColorBrush* b) {
         if (item == 5 + i) { b->SetColor(D2D1::ColorF(accent)); rt->DrawRectangle({x, y, x + 425, y + 310}, b, 5); }
     }
     text(status, 22, false, accent, {260, 1031, W - 80, 1065});
-    hint(80, Btn::B, L"Back");
+    hintsRight(W, {{Btn::B, L"Back", -1}});
 }
