@@ -114,6 +114,8 @@ static float ip = 1;
 static int scMode, defCurves[7][4];
 static int btnH = 72, bThick = 4, bGlow = 5, bSel, hintPad = 34, hintMask[5] = {1, 1, 1, 1, 1}, ringW = 5, ringLine = 1;
 static float holdP;
+static int aeroTone = 0, aeroLeft, triSize = 100, triGap = 16, titleMX, titleMY, titleGap, subMode;
+static const wchar_t* subNames[] = {L"Genre", L"Developer and year"};
 static int ringSize = 100, playOff, btnAero, ctlColor;
 static bool uiAnim;
 static std::map<int, float> knob;
@@ -317,8 +319,8 @@ static void useFont(const wstring& path) {
         fontName = name; fontSet = c;
     }
 }
-struct Style { wstring font; int size = 100, shadow = 0, alpha = 70; };
-static Style styles[6];
+struct Style { wstring font; int size = 100, shadow = 0, alpha = 70, weight = 0, stretch = 5, slant = 0; };
+static Style styles[7];
 static int fam, tElem, tFontAt, tSize = 100, tShadow, tAlpha = 70;
 static std::map<wstring, std::pair<wstring, IDWriteFontCollection*>> fontCache;
 static void famFont(int f, const wchar_t*& name, IDWriteFontCollection*& set) {
@@ -329,8 +331,8 @@ static void famFont(int f, const wchar_t*& name, IDWriteFontCollection*& set) {
 static void text(const wstring& s, float size, bool bold, UINT32 rgb, D2D1_RECT_F r, float a = 1) {
     const wchar_t* fn; IDWriteFontCollection* fs; famFont(fam, fn, fs); size *= styles[fam].size / 100.f;
     IDWriteTextFormat* f = 0; ID2D1SolidColorBrush* b = 0;
-    dw->CreateTextFormat(fn, fs, bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
-        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", &f);
+    dw->CreateTextFormat(fn, fs, styles[fam].weight ? (DWRITE_FONT_WEIGHT)styles[fam].weight : bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+        (DWRITE_FONT_STYLE)styles[fam].slant, (DWRITE_FONT_STRETCH)styles[fam].stretch, size, L"en-us", &f);
     rt->CreateSolidColorBrush(D2D1::ColorF(rgb, a), &b);
     if (f && b && styles[fam].shadow) {
         float o = (float)styles[fam].shadow; ID2D1SolidColorBrush* sh = 0;
@@ -438,7 +440,7 @@ struct Opt { const wchar_t* label; const wchar_t* key; int* v; int lo, hi, step,
 static int aSel, inRight;
 static bool slideSel;
 static wstring typed;
-static const wchar_t* elemNames[] = {L"Menus and other", L"Game title and info", L"Genre", L"Play button", L"Clock and weather", L"Button hints"};
+static const wchar_t* elemNames[] = {L"Menus and other", L"Game title and info", L"Genre", L"Play button", L"Clock and weather", L"Button hints", L"Details under title"};
 static const wchar_t* presetLabel[] = {L"Smooth", L"Linear", L"Ease in-out", L"Ease in", L"Overshoot"};
 static const wchar_t* animList[] = {L"Scrolling", L"Background", L"Logo", L"Menus", L"Cover picture"};
 static const wchar_t* animKeys[5][4] = {{L"scmode", L"scms", L"q0", L"c0"}, {L"bgstyle", L"bgms", L"q1", L"c1"}, {L"lgstyle", L"lgms", L"q2", L"c2"}, {L"mnms", L"q3", L"c3"}, {L"imgms", L"q6", L"c6"}};
@@ -474,7 +476,9 @@ static const Opt opts[] = {
     {L"Logo size %",L"logosize",&logoSize,50,200,10,4,0},
     {L"Play button width",L"btnw",&btnW,150,600,10,4,0},
     {L"Button corner",L"btnround",&btnRound,0,60,2,4,0},
-    {L"Play text offset",L"playoff",&playOff,-100,100,2,4,0}, {L"Aero side buttons",L"btnaero",&btnAero,0,1,1,4,onNames}, {L"Button height",L"btnh",&btnH,40,120,4,4,0}, {L"Button selector colour",L"bselcolor",&bSel,0,3,1,4,selNames}, {L"Button selector thickness",L"bthick",&bThick,1,10,1,4,0}, {L"Button glow",L"bglow",&bGlow,0,10,1,4,0},
+    {L"Play text offset",L"playoff",&playOff,-100,100,2,4,0}, {L"Aero side buttons",L"btnaero",&btnAero,0,1,1,4,onNames}, {L"Line under logo",L"submode",&subMode,0,1,1,4,subNames}, {L"Title side margin",L"titlemx",&titleMX,-60,200,4,4,0}, {L"Title top margin",L"titlemy",&titleMY,-30,80,2,4,0}, {L"Title to details gap",L"titlegap",&titleGap,-10,60,2,4,0},
+    {L"Play triangle size %",L"trisize",&triSize,50,200,5,4,0}, {L"Triangle to text",L"trigap",&triGap,0,60,2,4,0}, {L"Aero button brightness",L"aerotone",&aeroTone,-80,80,5,4,0}, {L"Aero follows left gradient",L"aeroleft",&aeroLeft,0,1,1,4,onNames},
+    {L"Button height",L"btnh",&btnH,40,120,4,4,0}, {L"Button selector colour",L"bselcolor",&bSel,0,3,1,4,selNames}, {L"Button selector thickness",L"bthick",&bThick,1,10,1,4,0}, {L"Button glow",L"bglow",&bGlow,0,10,1,4,0},
     {L"Show Menu",L"h0",&hintMask[0],0,1,1,5,onNames}, {L"Show Play",L"h1",&hintMask[1],0,1,1,5,onNames}, {L"Show Details",L"h2",&hintMask[2],0,1,1,5,onNames}, {L"Show Jump",L"h3",&hintMask[3],0,1,1,5,onNames}, {L"Show Options",L"h4",&hintMask[4],0,1,1,5,onNames},
     {L"Hint padding",L"hintpad",&hintPad,8,80,2,5,0}, {L"Hold ring size %",L"ringsize",&ringSize,60,180,5,5,0}, {L"Hold ring thickness",L"ringw",&ringW,2,12,1,5,0}, {L"Hold ring outline",L"ringline",&ringLine,0,4,1,5,0},
     {L"Background",L"barstyle",&barStyle,0,3,1,5,barNames},
@@ -516,7 +520,7 @@ static const Opt opts[] = {
     {L"Background resolution",L"res3",&resP[3],0,2,1,8,resNames},
     {L"Logo resolution",L"res4",&resP[4],0,2,1,8,resNames},
     {L"Icon resolution",L"res5",&resP[5],0,2,1,8,resNames},
-    {L"Text element",L"telem",&tElem,0,5,1,9,elemNames}, {L"Font",L"tfont",0,0,0,0,9,0}, {L"Size %",L"tsize",&tSize,60,160,5,9,0}, {L"Shadow distance",L"tshadow",&tShadow,0,8,1,9,0}, {L"Shadow strength %",L"talpha",&tAlpha,0,100,5,9,0}};
+    {L"Text element",L"telem",&tElem,0,6,1,9,elemNames}, {L"Font variant",L"tvar",0,0,0,0,9,0}, {L"Font",L"tfont",0,0,0,0,9,0}, {L"Size %",L"tsize",&tSize,60,160,5,9,0}, {L"Shadow distance",L"tshadow",&tShadow,0,8,1,9,0}, {L"Shadow strength %",L"talpha",&tAlpha,0,100,5,9,0}};
 static const wchar_t* setTabs[] = {L"General", L"Covers", L"Effects", L"Background", L"Home", L"Hint bar", L"Animation", L"Images", L"Auto get", L"Text"};
 static int optStart() { int i = 0; while (opts[i].tab < stab) i++; return i; }
 static int optCount() { int n = 0; for (auto& o : opts) n += o.tab == stab; return n; }
@@ -533,9 +537,12 @@ static std::vector<int> queue;
 static bool autoBusy;
 static void resetAnimations(), resetTab(), loadStyles();
 static void loadFont(), cycleFont(int);
+static void cycleFace(int, int);
+static wstring faceName(int);
+static void fetchTimes(int);
 static void drawScrape(float W, ID2D1SolidColorBrush* b);
 static void scrapeCommit(), scrapeConfirm(), scrapeNav(int, int), scrape(), fetchWeather(), autoDownload(int, wstring, int), scrollArt(int);
-static float textWidth(const wstring& s, float size = 0, bool bold = false) {
+static float textWidth(const wstring& s, float size, bool bold) {
     if (!size) { size = (float)hintSize; bold = hintBold != 0; }
     IDWriteTextFormat* f = 0; IDWriteTextLayout* l = 0; DWRITE_TEXT_METRICS m{};
     const wchar_t* fn; IDWriteFontCollection* fs; famFont(fam, fn, fs); size *= styles[fam].size / 100.f;
@@ -549,7 +556,7 @@ static void hintsRight(float W, std::vector<Hint> list) {
     float x = W - hintPad, cy = 1080 - barH / 2.f, sc = iconPct / 100.f;
     for (int i = (int)list.size() - 1; i >= 0; i--) {
         wstring t = list[i].label; if (hintCaps) CharUpperW(&t[0]);
-        fam = 5; x -= 40 * sc + 10 + textWidth(t); fam = 0;
+        fam = 5; x -= 40 * sc + 10 + textWidth(t, 0, false); fam = 0;
         if (list[i].hold >= 0) {
             D2D1_POINT_2F c = {x + (40 * sc) / 2 + (sc - 1) * 0, cy};
             float rad = (20 * sc + 3 + ringW / 2.f) * ringSize / 100.f;
@@ -590,8 +597,67 @@ static void aeroFill(float W, D2D1_ROUNDED_RECT r) {
     if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &st)) &&
         SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({0, r.rect.top}, {0, (r.rect.top + r.rect.bottom) / 2}), st, &gr)))
         rt->FillRoundedRectangle(r, gr);
+    if (b && aeroTone) { b->SetColor(D2D1::ColorF(aeroTone > 0 ? 0xffffff : 0, std::abs(aeroTone) / 100.f)); rt->FillRoundedRectangle(r, b); }
+    if (b && aeroLeft) {
+        float side = std::max(0.f, 1 - (r.rect.left + r.rect.right) / 2 / (W * .5f));
+        b->SetColor(D2D1::ColorF(0, side * side * (3 - 2 * side) * leftShade / 100.f)); rt->FillRoundedRectangle(r, b);
+    }
     if (b) { b->SetColor(D2D1::ColorF(1, 1, 1, .28f)); rt->DrawRoundedRectangle(r, b, 1); }
     drop(gr); drop(st); drop(bb); drop(b);
+}
+static D2D1_RECT_F btnRect(int n, float top) {
+    float bh = (float)btnH, x = n ? 80.f + btnW + 18 + (n - 1) * (bh + 14) : 80.f;
+    return D2D1::RectF(x, top, x + (n ? bh : (float)btnW), top + bh);
+}
+static wstring subLine(int i) {
+    if (!subMode) return games[i].f[11];
+    const wstring& d = games[i].f[14]; wstring year;
+    for (size_t p = 0; p + 4 <= d.size() && year.empty(); p++)
+        if (iswdigit(d[p]) && iswdigit(d[p + 1]) && iswdigit(d[p + 2]) && iswdigit(d[p + 3])) year = d.substr(p, 4);
+    return games[i].f[12] + (games[i].f[12].empty() || year.empty() ? L"" : L"  \u00B7  ") + year;
+}
+static float textWidth(const wstring& s, float size, bool bold);
+static void homeButtons(float W, float top, ID2D1SolidColorBrush* b) {
+    fam = 3; const float bh = (float)btnH, by0 = top;
+            const float pr = std::min((float)btnRound, bh / 2);
+            D2D1_RECT_F play_ = {80, by0, 80.f + btnW, by0 + bh};
+            auto square = [&](int n) { float x0 = play_.right + 18 + n * (bh + 14); return D2D1::RectF(x0, by0, x0 + bh, by0 + bh); };
+            int lum = ((accent >> 16 & 255) * 3 + (accent >> 8 & 255) * 6 + (accent & 255)) / 10;
+            UINT32 ink = lum > 150 ? 0x141414 : 0xffffff;
+            b->SetColor(D2D1::ColorF(accent)); rt->FillRoundedRectangle({play_, pr, pr}, b);
+            {
+                float cx = play_.left + btnW / 2.f + playOff, cy = by0 + bh / 2;
+                b->SetColor(D2D1::ColorF(ink));
+                const float sz = styles[3].size / 100.f, th = 24 * triSize / 100.f * sz;
+                const float total = th * .92f + triGap + textWidth(L"Play", 30, true), left = cx - total / 2;
+                ID2D1Factory* fac = 0; ID2D1PathGeometry* g = 0; ID2D1GeometrySink* k_ = 0;
+                rt->GetFactory(&fac);
+                if (SUCCEEDED(fac->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&k_))) {
+                    k_->BeginFigure({left, cy - th / 2}, D2D1_FIGURE_BEGIN_FILLED); k_->AddLine({left + th * .92f, cy}); k_->AddLine({left, cy + th / 2});
+                    k_->EndFigure(D2D1_FIGURE_END_CLOSED); k_->Close(); rt->FillGeometry(g, b);
+                }
+                drop(k_); drop(g); drop(fac);
+                text(L"Play", 30, true, ink, {left + th * .92f + triGap, cy - 21 * sz, left + total + 40, cy + 30 * sz});
+            }
+            for (int n = 0; n < 3; n++) {
+                D2D1_RECT_F q = square(n);
+                if (btnAero) aeroFill(W, {q, pr, pr});
+                else { b->SetColor(D2D1::ColorF(0x101010, .65f)); rt->FillRoundedRectangle({q, pr, pr}, b); }
+                float cx = q.left + bh / 2, cy = q.top + bh / 2, u = bh / 72;
+                b->SetColor(D2D1::ColorF(0xffffff));
+                if (n == 0) {                       // solid gear: eight teeth, disc and hole
+                    D2D1_MATRIX_3X2_F old; rt->GetTransform(&old);
+                    for (int t = 0; t < 8; t++) {
+                        rt->SetTransform(D2D1::Matrix3x2F::Rotation(t * 45.f, {cx, cy}) * old);
+                        rt->FillRoundedRectangle({{cx - 4.5f * u, cy - 19 * u, cx + 4.5f * u, cy - 10 * u}, 2, 2}, b);
+                    }
+                    rt->SetTransform(old);
+                    rt->FillEllipse({{cx, cy}, 13.5f * u, 13.5f * u}, b);
+                    b->SetColor(D2D1::ColorF(0x202020)); rt->FillEllipse({{cx, cy}, 5.5f * u, 5.5f * u}, b);
+                } else for (int d = -1; d <= 1; d++) rt->FillEllipse({{cx + d * 12 * u, cy}, 4 * u, 4 * u}, b);
+            }
+            
+    fam = 0;
 }
 static void paint(RECT dirty) {
     RECT rc; GetClientRect(win, &rc);
@@ -646,59 +712,49 @@ static void paint(RECT dirty) {
             text(L"Launching" + wstring(dots, L'.'), 24, false, accent, {80, 960, W, 1000});
             hintsRight(W, {{Btn::B, L"Back", -1}});
         } else if (state == DETAILS) {
-            float o = (1 - page) * 30;
+            const float by0 = 648 - (float)btnH, ly = by0 - 62, o = (1 - page) * 30;
+            fam = 1;
             auto lg = covers.find(200000 + sel);
             if (lg != covers.end() && lg->second) {
                 D2D1_SIZE_F z = lg->second->GetSize();
-                float hh = std::min(170.f, 470 * z.height / z.width), ww = hh * z.width / z.height;
-                float lx = full ? W - 60 - ww : 55, by = full ? 1000.f : 728.f;
-                rt->DrawBitmap(lg->second, D2D1::RectF(lx, by - hh, lx + ww, by), page);
-            } else text(g.f[0], 56, true, 0xf5f5f5, {full ? W - 800 : 55, full ? 930.f : 650.f, W - 40, full ? 1010.f : 730.f});
-            if (!full) {
-                drawBlur(W, {0, 750, W, 1080});
-                box({0, 750, W, 1080}, 0x202020, .72f);
-                auto button = [&](int i, D2D1_RECT_F r, UINT32 c, float a) {
-                    box(r, c, a);
-                    if (item == i) { b->SetColor(D2D1::ColorF(0xffffff)); rt->DrawRectangle(r, b, 3); }
-                };
-                button(0, {50, 775, 350, 845}, accent, 1);
-                text(L"\u25B6    Play", 28, true, 0xffffff, {84, 791, 350, 840});
-                button(1, {W - 186, 775, W - 116, 845}, 0x808080, .35f);
-                text(L"\u2922", 34, true, 0xffffff, {W - 168, 784, W - 116, 840});
-                button(2, {W - 100, 775, W - 30, 845}, 0x808080, .35f);
-                text(L"\u2699", 34, true, 0xffffff, {W - 82, 784, W - 30, 840});
-                wstring info = played(sel), genre = g.f[11];
-                size_t cut = info.find(L"  \u2022  ");
-                for (size_t p; (p = genre.find(L", ")) != wstring::npos;) genre.replace(p, 2, L" \u00B7 ");
-                float x = 385;
-                auto stat_ = [&](const wchar_t* label, const wstring& v, float width) {
-                    text(label, 16, false, 0xdddddd, {x, 788, x + width, 812});
-                    text(v.empty() ? L"-" : v, 18, true, 0xffffff, {x, 810, x + width - 16, 838});
-                    box({x + width - 14, 795, x + width - 12, 828}, accent, 1);
-                    x += width + 8;
-                };
-                stat_(L"Time Played", info.substr(7, cut - 7), 140);
-                stat_(L"Last Played", info.substr(cut + 5), 170);
-                stat_(L"Install Size", g.f[17], 150);
-                stat_(L"Age Rating", g.f[15], 140);
-                stat_(L"Genre", genre, std::max(200.f, W - 200 - x));
-                box({50, 862, W - 30, 863}, 0xffffff, .2f);
-                D2D1_RECT_F area = {50, 876, W - 520, 1018};
-                rt->PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_ALIASED);
-                text(g.f[7], 19, false, 0xf5f5f5, {area.left, area.top - descScroll, area.right, area.top - descScroll + 3000});
-                rt->PopAxisAlignedClip();
-                const wchar_t* names[] = {L"Release Date", L"Platform", L"Developer"};
-                const wstring* vals[] = {&g.f[14], &g.f[10], &g.f[12]};
-                for (int i = 0; i < 3; i++) {
-                    float y = 878 + i * 32.f;
-                    text(names[i], 18, false, 0xdddddd, {W - 450, y, W - 280, y + 28});
-                    text(*vals[i], 18, true, accent, {W - 270, y, W - 30, y + 28});
-                }
-                hintBar(W);
-                aeroTop(W);
-                if (hintMask[0]) hint((float)hintPad, Btn::Guide, L"Menu");
-                hintsRight(W, {{Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}});
+                float ls = logoSize / 100.f, hh = ls * std::min(160.f, 460 * z.height / z.width), ww = hh * z.width / z.height;
+                rt->DrawBitmap(lg->second, D2D1::RectF(80, ly - hh, 80 + ww, ly), page);
+            } else text(g.f[0], 56, true, 0xf5f5f5, {80, ly - 76, W - 80, ly});
+            fam = 2; text(subLine(sel), 22, true, accent, {80, ly + 10, W - 80, ly + 50});
+            homeButtons(W, by0, b);
+            D2D1_RECT_F fr = btnRect(item, by0); float rr = std::min((float)btnRound, btnH / 2.f) + 5;
+            b->SetColor(D2D1::ColorF(0xffffff)); rt->DrawRoundedRectangle({{fr.left - 5, fr.top - 5, fr.right + 5, fr.bottom + 5}, rr, rr}, b, (float)bThick);
+            const float mid = W * .515f, top = 700 + o;
+            auto card = [&](D2D1_RECT_F r) {
+                b->SetColor(D2D1::ColorF(0x0c0e12, .72f * page)); rt->FillRoundedRectangle({r, 20, 20}, b);
+                b->SetColor(D2D1::ColorF(0xffffff, .12f * page)); rt->DrawRoundedRectangle({r, 20, 20}, b, 1);
+            };
+            card({32, top, mid, top + 290}); card({mid + 26, top, W - 32, top + 290});
+            fam = 0;
+            wstring info = played(sel); size_t cut = info.find(L"  \u2022  ");
+            text(L"PLAY TIME", 17, true, 0x9aa0a6, {66, top + 26, 300, top + 52});
+            text(info.substr(7, cut - 7), 38, true, 0xffffff, {66, top + 56, 300, top + 110});
+            text(L"LAST PLAYED", 17, true, 0x9aa0a6, {318, top + 26, mid - 20, top + 52});
+            text(info.substr(cut + 5), 38, true, 0xffffff, {318, top + 56, mid - 20, top + 110});
+            D2D1_RECT_F area = {66, top + 122, mid - 34, top + 268};
+            rt->PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_ALIASED);
+            text(g.f[7], 20, false, 0xdde1e6, {area.left, area.top - descScroll, area.right, area.top - descScroll + 3000});
+            rt->PopAxisAlignedClip();
+            text(L"TIME TO BEAT  (IGDB)", 17, true, 0x9aa0a6, {mid + 60, top + 26, W - 60, top + 52});
+            wchar_t tv[64]; GetPrivateProfileStringW(L"ttb", games[sel].id.c_str(), L"", tv, 64, (data() + L"ttb.ini").c_str());
+            int secs[3] = {0, 0, 0}; swscanf(tv, L"%d,%d,%d", secs, secs + 1, secs + 2);
+            const wchar_t* heads[] = {L"HASTILY", L"NORMALLY", L"COMPLETELY"};
+            for (int i = 0; i < 3; i++) {
+                float x = mid + 60 + i * 200.f; wchar_t n[16] = L"-";
+                if (secs[i]) wsprintfW(n, L"%d.%d h", secs[i] / 3600, secs[i] % 3600 / 360);
+                text(heads[i], 16, true, 0x9aa0a6, {x, top + 66, x + 195, top + 90});
+                text(n, 38, true, i ? 0xffffff : accent, {x, top + 96, x + 195, top + 150});
             }
+            if (!secs[0] && !secs[1] && !secs[2]) text(*tv ? L"No times listed for this game" : L"Needs IGDB keys; loads when opened", 20, false, 0xbbbbbb, {mid + 60, top + 170, W - 60, top + 200});
+            hintBar(W); aeroTop(W);
+            fam = 0;
+            if (hintMask[0]) hint((float)hintPad, Btn::Guide, L"Menu");
+            hintsRight(W, {{Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}});
         } else {
             const float step = (W - 160 + spacing) / columns, cw = step - spacing, ch = cw * tallRatio[tallAR], y = 920 - ch;
             hintBar(W);
@@ -780,42 +836,10 @@ static void paint(RECT dirty) {
                 rt->DrawRoundedRectangle({{r.left - out, r.top - out, r.right + out, r.bottom + out}, rad ? rad + out : 0, rad ? rad + out : 0}, b, width);
             };
             const D2D1_RECT_F cr = r;
-            fam = 3; const float bh = (float)btnH, by0 = y - 50 - bh;
-            const float pr = std::min((float)btnRound, bh / 2);
-            D2D1_RECT_F play_ = {80, by0, 80.f + btnW, by0 + bh};
-            auto square = [&](int n) { float x0 = play_.right + 18 + n * (bh + 14); return D2D1::RectF(x0, by0, x0 + bh, by0 + bh); };
-            int lum = ((accent >> 16 & 255) * 3 + (accent >> 8 & 255) * 6 + (accent & 255)) / 10;
-            UINT32 ink = lum > 150 ? 0x141414 : 0xffffff;
-            b->SetColor(D2D1::ColorF(accent)); rt->FillRoundedRectangle({play_, pr, pr}, b);
-            {
-                float cx = play_.left + btnW / 2.f + playOff, cy = by0 + bh / 2;
-                b->SetColor(D2D1::ColorF(ink));
-                ID2D1Factory* fac = 0; ID2D1PathGeometry* g = 0; ID2D1GeometrySink* k_ = 0;
-                rt->GetFactory(&fac);
-                if (SUCCEEDED(fac->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&k_))) {
-                    k_->BeginFigure({cx - 46, cy - 12}, D2D1_FIGURE_BEGIN_FILLED); k_->AddLine({cx - 24, cy}); k_->AddLine({cx - 46, cy + 12});
-                    k_->EndFigure(D2D1_FIGURE_END_CLOSED); k_->Close(); rt->FillGeometry(g, b);
-                }
-                drop(k_); drop(g); drop(fac);
-                text(L"Play", 30, true, ink, {cx - 10, cy - 21, cx + 100, cy + 25});
-            }
-            for (int n = 0; n < 3; n++) {
-                D2D1_RECT_F q = square(n);
-                if (btnAero) aeroFill(W, {q, pr, pr});
-                else { b->SetColor(D2D1::ColorF(0x101010, .65f)); rt->FillRoundedRectangle({q, pr, pr}, b); }
-                float cx = q.left + bh / 2, cy = q.top + bh / 2, u = bh / 72;
-                b->SetColor(D2D1::ColorF(0xffffff));
-                if (n == 0) {                       // solid gear: eight teeth, disc and hole
-                    D2D1_MATRIX_3X2_F old; rt->GetTransform(&old);
-                    for (int t = 0; t < 8; t++) {
-                        rt->SetTransform(D2D1::Matrix3x2F::Rotation(t * 45.f, {cx, cy}) * old);
-                        rt->FillRoundedRectangle({{cx - 4.5f * u, cy - 19 * u, cx + 4.5f * u, cy - 10 * u}, 2, 2}, b);
-                    }
-                    rt->SetTransform(old);
-                    rt->FillEllipse({{cx, cy}, 13.5f * u, 13.5f * u}, b);
-                    b->SetColor(D2D1::ColorF(0x202020)); rt->FillEllipse({{cx, cy}, 5.5f * u, 5.5f * u}, b);
-                } else for (int d = -1; d <= 1; d++) rt->FillEllipse({{cx + d * 12 * u, cy}, 4 * u, 4 * u}, b);
-            }
+            const float bh = (float)btnH, by0 = y - 50 - bh, pr = std::min((float)btnRound, bh / 2);
+            const D2D1_RECT_F play_ = btnRect(0, by0);
+            auto square = [&](int n) { return btnRect(n + 1, by0); };
+            homeButtons(W, by0, b);
             fam = 1;
             if (zone >= 0) { r = zone ? square(zone - 1) : play_; rad = pr; }
             const int oT = thick, oG = glow, oS = selColor;
@@ -838,10 +862,11 @@ static void paint(RECT dirty) {
                 if (lgStyle == 3) { ww *= 1 - rest * .2f; hh *= 1 - rest * .2f; }
                 rt->DrawBitmap(lg->second, D2D1::RectF(lx, by - hh, lx + ww, by), in);
             } else if (!showLogo || g.f[20].empty()) text(g.f[0], 56, true, 0xf5f5f5, {80, ly - 76, W - 80, ly}, titleT);
-            fam = 2; text(g.f[11], 22, true, accent, {80, ly + 10, W - 80, ly + 45}, titleT);
+            fam = 2; text(subLine(sel), 22, true, accent, {80, ly + 10, W - 80, ly + 45}, titleT);
             float x = cr.left + 12;
-            text(g.f[0], 20, true, 0xf5f5f5, {x - 12, y + ch + 28, x + 420, y + ch + 60}, titleT);
-            text(played(sel), 16, false, 0xbbbbbb, {x - 12, y + ch + 56, x + 420, y + ch + 80}, titleT);
+            fam = 1; text(g.f[0], 20, true, 0xf5f5f5, {x - 12 + titleMX, y + ch + 28 + titleMY, x + 620 + titleMX, y + ch + 66 + titleMY}, titleT);
+            fam = 6; text(played(sel), 16, false, 0xbbbbbb, {x - 12 + titleMX, y + ch + 56 + titleMY + titleGap, x + 620 + titleMX, y + ch + 90 + titleMY + titleGap}, titleT);
+            fam = 1;
             aeroTop(W);
             if (hintMask[0]) hint((float)hintPad, Btn::Guide, L"Menu");
             std::vector<Hint> hs;
@@ -990,19 +1015,28 @@ static void paint(RECT dirty) {
                 text(animList[i], 24, i == aSel, i == aSel && !inRight ? 0x141414 : 0xf5f5f5, {100, y + 10, 420, y + 50});
             }
             const int ids[] = {0, 1, 2, 3, 6}; int c = ids[aSel];
-            D2D1_POINT_2F prev = {X0, 820};
-            box({X0, 620, X0 + 320, 820}, 0x000000, .35f);
+            auto P = [&](float px, float py) { return D2D1::Point2F(550 + px * 640, 880 - py * 400); };
+            box({450, 400, 1290, 1000}, 0x000000, .45f);
+            box({550, 480, 1190, 880}, 0xffffff, .05f);
             b->SetColor(D2D1::ColorF(accent));
-            for (int n = 1; n <= 32; n++) { D2D1_POINT_2F p = {X0 + n * 10.f, 820 - ease(c, n / 32.f) * 200}; rt->DrawLine(prev, p, b, 4); prev = p; }
+            D2D1_POINT_2F prev = P(0, 0);
+            for (int n = 1; n <= 48; n++) { D2D1_POINT_2F p = P(n / 48.f, ease(c, n / 48.f)); rt->DrawLine(prev, p, b, 5); prev = p; }
+            for (int i = 0; i < 2; i++) {
+                D2D1_POINT_2F p = P(curves[c][i * 2] / 100.f, curves[c][i * 2 + 1] / 100.f);
+                bool on = editCurve == c && point == i;
+                b->SetColor(D2D1::ColorF(0x999999)); rt->DrawLine(P((float)i, (float)i), p, b, 2);
+                b->SetColor(D2D1::ColorF(on ? 0xffffff : accent)); rt->FillEllipse({p, on ? 16.f : 12.f, on ? 16.f : 12.f}, b);
+            }
+            if (editCurve >= 0) text(L"D-pad moves   LB/RB other point   X preset   B done   mouse drags", 20, false, 0xdddddd, {470, 955, 1290, 995});
         }
         for (int i = 0; i < rowCount(); i++) {
             const Opt& o = opts[rowOpt(i)];
-            float y = 170 + i * (optCount() > 15 ? 48.f : 54.f);
+            float y = 170 + i * (optCount() > 17 ? 40.f : optCount() > 15 ? 48.f : 54.f);
             bool on = i == item && (stab != 6 || inRight);
             wstring preset = L"Custom";
             if (!o.v && o.key && o.key[0] == L'q') for (int n = 0; n < 5; n++) if (std::equal(presetPts[n], presetPts[n] + 4, curves[o.key[1] - L'0'])) preset = presetLabel[n];
-            wstring v = !o.v && o.key && o.key[0] == L'q' ? L"<  " + preset + L"  >" : !o.v && o.key && !wcscmp(o.key, L"tfont") ? L"<  " + (styles[tElem].font.empty() ? wstring(L"Same as main") : styles[tElem].font) + L"  >" : !o.v && o.key && o.key[0] == L'f' ? L"<  " + (fontAt < (int)fontList.size() ? fontList[fontAt] : fontName) + L"  >" : !o.v && o.key && o.key[0] == L'c' ? wstring(curveNames[o.key[1] - L'0']) + L" curve" : !o.v && o.key ? (editing && i == item ? wstring(draft.size(), L'*') + L"_" : keySaved(o.key)) : !o.v ? folderSetting() : o.names ? wstring(o.names[*o.v]) : std::to_wstring(*o.v);
-            box({X0, y, W - 80, y + 46}, on ? 0xffffff : 0x000000, on ? .14f : .25f);
+            wstring v = !o.v && o.key && !wcscmp(o.key, L"tvar") ? L"<  " + faceName(tElem) + L"  >" : !o.v && o.key && o.key[0] == L'q' ? L"<  " + preset + L"  >" : !o.v && o.key && !wcscmp(o.key, L"tfont") ? L"<  " + (styles[tElem].font.empty() ? wstring(L"Same as main") : styles[tElem].font) + L"  >" : !o.v && o.key && o.key[0] == L'f' ? L"<  " + (fontAt < (int)fontList.size() ? fontList[fontAt] : fontName) + L"  >" : !o.v && o.key && o.key[0] == L'c' ? wstring(curveNames[o.key[1] - L'0']) + L" curve" : !o.v && o.key ? (editing && i == item ? wstring(draft.size(), L'*') + L"_" : keySaved(o.key)) : !o.v ? folderSetting() : o.names ? wstring(o.names[*o.v]) : std::to_wstring(*o.v);
+            box({X0, y, W - 80, y + (optCount() > 17 ? 38 : 46)}, on ? 0xffffff : 0x000000, on ? .14f : .25f);
             if (on && slideSel) { b->SetColor(D2D1::ColorF(0xffffff)); rt->DrawRectangle({X0, y, W - 80, y + 46}, b, 2); }
             text(o.label, 22, false, 0xf5f5f5, {X0 + 20, y + 9, X0 + 620, y + 46});
             const UINT32 cols[] = {0xff92bd, accent, 0xf5f5f5, 0x4fa3ff, 0x5fd38a}, tint = cols[ctlColor];
@@ -1035,23 +1069,7 @@ static void paint(RECT dirty) {
         }
         hintsRight(W, {{Btn::Menu, L"Hold to reset tab", holdP}, {Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}});
         text(slideSel ? L"Left / right: by 1.  Or type a number.  A / B done" : stab == 6 && !inRight ? L"Choose an animation, then press A or right" : L"Left / right steps.  A on a slider for fine control", 20, false, 0xbbbbbb, {80, 1031, 900, 1062});
-        if (editCurve >= 0) {
-            box({0, 0, W, 1080}, 0, .85f);
-            const int* c = curves[editCurve];
-            float x0 = W / 2 - 250, y0 = 790;
-            auto P = [&](float px, float py) { return D2D1::Point2F(x0 + px * 500, y0 - py * 400); };
-            box({x0, 390, x0 + 500, 790}, 0x2b2b2b, 1);
-            text(curveNames[editCurve], 36, true, 0xf5f5f5, {x0, 110, x0 + 500, 170});
-            b->SetColor(D2D1::ColorF(accent));
-            D2D1_POINT_2F prev = P(0, 0);
-            for (int i = 1; i <= 40; i++) { D2D1_POINT_2F p = P(i / 40.f, ease(editCurve, i / 40.f)); rt->DrawLine(prev, p, b, 5); prev = p; }
-            for (int i = 0; i < 2; i++) {
-                D2D1_POINT_2F p = P(c[i * 2] / 100.f, c[i * 2 + 1] / 100.f);
-                b->SetColor(D2D1::ColorF(0x999999)); rt->DrawLine(P((float)i, (float)i), p, b, 2);
-                b->SetColor(D2D1::ColorF(i == point ? 0xffffff : accent)); rt->FillEllipse({p, 13, 13}, b);
-            }
-            text(L"D-pad moves point   LB/RB other point   X preset   B done   (mouse drag works)", 20, false, 0xdddddd, {x0 - 140, 900, x0 + 700, 940});
-        }
+        
     }
     fam = 4;
     if (state != LAUNCHING) {
@@ -1101,6 +1119,8 @@ static void textChanged(bool element) {      // the sliders mirror the chosen el
 }
 static void cacheFont(const wstring& name);
 static void cycleTextFont(int d);
+static void cycleFace(int, int);
+static wstring faceName(int);
 static void saveCurve(int);
 static void adjust(int d) {
     const Opt& o = opts[curOpt()];
@@ -1111,7 +1131,8 @@ static void adjust(int d) {
             int c = o.key[1] - L'0', at = 0;
             for (int n = 0; n < 5; n++) if (std::equal(presetPts[n], presetPts[n] + 4, curves[c])) at = n;
             at = (at + d + 5) % 5; std::copy(presetPts[at], presetPts[at] + 4, curves[c]); saveCurve(c); redraw();
-        } else if (!wcscmp(o.key, L"tfont")) { cycleTextFont(d); redraw(); }
+        } else if (!wcscmp(o.key, L"tfont")) { cycleTextFont(d); styles[tElem].weight = 0; styles[tElem].stretch = 5; styles[tElem].slant = 0; redraw(); }
+        else if (!wcscmp(o.key, L"tvar")) { cycleFace(tElem, d); redraw(); }
         return;
     }
     *o.v = std::max(o.lo, std::min(o.hi, *o.v + d * o.step));
@@ -1337,15 +1358,49 @@ static void cycleTextFont(int d) {
     styles[tElem].font = at ? fontList[at] : L""; cacheFont(styles[tElem].font); saveStyle(tElem);
 }
 static void loadStyles() {
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 7; i++) {
         wchar_t v[300]; GetPrivateProfileStringW(L"text", std::to_wstring(i).c_str(), L"100,0,70,", v, 300, ini().c_str());
         Style& t = styles[i]; wchar_t name[260] = L"";
         swscanf(v, L"%d,%d,%d,%259[^\n]", &t.size, &t.shadow, &t.alpha, name); t.font = name; cacheFont(t.font);
     }
+    for (int i = 0; i < 7; i++) {
+        wchar_t v[64]; GetPrivateProfileStringW(L"variant", std::to_wstring(i).c_str(), L"0,5,0", v, 64, ini().c_str());
+        swscanf(v, L"%d,%d,%d", &styles[i].weight, &styles[i].stretch, &styles[i].slant);
+    }
     textChanged(true);
 }
+struct Face { int weight, stretch, slant; wstring name; };
+static std::vector<Face> faces(int element) {       // every variant the family really has
+    std::vector<Face> out = {{0, 5, 0, L"Default"}};
+    const wchar_t* name; IDWriteFontCollection* set; famFont(element, name, set);
+    IDWriteFontCollection* sys = 0; if (!set) { dw->GetSystemFontCollection(&sys); set = sys; }
+    UINT32 at = 0; BOOL has = FALSE; IDWriteFontFamily* f = 0;
+    if (set && SUCCEEDED(set->FindFamilyName(name, &at, &has)) && has && SUCCEEDED(set->GetFontFamily(at, &f)))
+        for (UINT32 i = 0; i < f->GetFontCount(); i++) {
+            IDWriteFont* one = 0; IDWriteLocalizedStrings* n = 0; wchar_t w[64] = L"";
+            if (FAILED(f->GetFont(i, &one))) continue;
+            if (one->GetSimulations() == DWRITE_FONT_SIMULATIONS_NONE && SUCCEEDED(one->GetFaceNames(&n))) {
+                n->GetString(0, w, 64);
+                out.push_back({one->GetWeight(), one->GetStretch(), one->GetStyle(), w});
+            }
+            drop(n); drop(one);
+        }
+    drop(f); drop(sys); return out;
+}
+static wstring faceName(int e) {
+    for (auto& f : faces(e)) if (f.weight == styles[e].weight && f.stretch == styles[e].stretch && f.slant == styles[e].slant) return f.name;
+    return L"Default";
+}
+static void cycleFace(int e, int d) {
+    auto list = faces(e); int at = 0;
+    for (int i = 0; i < (int)list.size(); i++) if (list[i].weight == styles[e].weight && list[i].stretch == styles[e].stretch && list[i].slant == styles[e].slant) at = i;
+    const Face& f = list[(at + d + list.size()) % list.size()];
+    styles[e].weight = f.weight; styles[e].stretch = f.stretch; styles[e].slant = f.slant;
+    wchar_t v[64]; wsprintfW(v, L"%d,%d,%d", f.weight, f.stretch, f.slant);
+    WritePrivateProfileStringW(L"variant", std::to_wstring(e).c_str(), v, ini().c_str());
+}
 static void resetTab() {
-    if (stab == 9) { for (int i = 0; i < 6; i++) { styles[i] = Style(); saveStyle(i); } textChanged(true); redraw(); return; }
+    if (stab == 9) { for (int i = 0; i < 7; i++) { styles[i] = Style(); saveStyle(i); } textChanged(true); redraw(); return; }
     for (int i = 0; i < (int)(sizeof opts / sizeof *opts); i++) if (opts[i].tab == stab && opts[i].v) {
         *opts[i].v = defaults[i];
         WritePrivateProfileStringW(L"ui", opts[i].key, std::to_wstring(*opts[i].v).c_str(), ini().c_str());
@@ -1388,7 +1443,7 @@ static void nav(int dx, int dy) {
         redraw(); return;
     }
     if (state == DETAILS) {
-        if (dx) item = (item + dx + 3) % 3; else descScroll = std::max(0.f, descScroll + dy * 40);
+        if (dx) item = std::max(0, std::min(3, item + dx)); else descScroll = std::max(0.f, descScroll + dy * 40);
         redraw(); return;
     }
     if (state == EDIT && exePick >= 0) { exePick = (exePick + (dy ? dy : dx) + (int)exes.size()) % (int)exes.size(); redraw(); return; }
@@ -1453,12 +1508,12 @@ static void confirm() {
         else if (item == 7) startUpdate();
         redraw(); return;
     }
-    if (state == DETAILS) { if (item == 0) play(); else if (item == 1) { full = !full; redraw(); } else go(OPTIONS); return; }
+    if (state == DETAILS) { if (item == 0) play(); else if (item == 1) go(OPTIONS); else MessageBeep(0); return; }
     if (state == SETTINGS) { const Opt& o = opts[curOpt()];
         if (stab == 6 && !inRight) { inRight = 1; item = 0; redraw(); }
         else if (o.v && !o.names) { slideSel = !slideSel; typed.clear(); redraw(); }
         else if (o.v) { *o.v = *o.v >= o.hi ? o.lo : *o.v + 1; adjust(0); }
-        else if (o.key && (o.key[0] == L'q' || !wcscmp(o.key, L"tfont"))) adjust(1);
+        else if (o.key && (o.key[0] == L'q' || !wcscmp(o.key, L"tfont") || !wcscmp(o.key, L"tvar"))) adjust(1);
         else if (!o.v && o.key && o.key[0] == L'f') cycleFont(1);
         else if (!o.v && o.key && o.key[0] == L'c') { editCurve = o.key[1] - L'0'; point = 0; redraw(); }
         else if (editing) commit(); else if (!o.v && o.key) { draft = L""; editing = true; redraw(); } else if (!o.v) chooseFolder();
@@ -1539,6 +1594,7 @@ static void poll() {
     if (!queue.empty() && !autoBusy) { int q = queue.front() & 0xfffff, mask = queue.front() >> 20; queue.erase(queue.begin());
         if (q < (int)games.size()) autoDownload(q, games[q].f[0], mask ? mask : 63); }
     if (uiAnim) { uiAnim = false; animating = true; redraw(); }
+    if (state == DETAILS && !games.empty()) fetchTimes(sel);
     if (state == LAUNCHING) { watchLaunch(); redraw(); }
     if (state == PLAYING || IsIconic(win)) return;
     if (!games.empty()) {
@@ -1687,7 +1743,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         at = lp;
         if (editCurve >= 0 && (wp & MK_LBUTTON)) {
             RECT rc; GetClientRect(w, &rc); float k = rc.bottom / 1080.f, x = (short)LOWORD(lp) / k, y = (short)HIWORD(lp) / k;
-            float px = (x - (rc.right / k / 2 - 250)) / 5, py = (790 - y) / 4;
+            float px = (x - 550) / 6.4f, py = (880 - y) / 4;
             int* c = curves[editCurve];
             point = std::hypot(px - c[2], py - c[3]) < std::hypot(px - c[0], py - c[1]);
             c[point * 2] = (int)px; c[point * 2 + 1] = (int)py; moveCurve(0, 0);

@@ -394,3 +394,23 @@ static void drawScrape(float W, ID2D1SolidColorBrush* b) {
     text(status, 22, false, accent, {260, 1031, W - 80, 1065});
     hintsRight(W, {{Btn::B, L"Back", -1}});
 }
+// Time to beat from IGDB, cached in data\\ttb.ini as seconds.
+static void fetchTimes(int game) {
+    static std::map<wstring, bool> tried;
+    wstring id = games[game].id, name = games[game].f[0], file = data() + L"ttb.ini";
+    if (tried[id] || !hasIgdb()) return;
+    tried[id] = true;
+    wchar_t v[64]; if (GetPrivateProfileStringW(L"ttb", id.c_str(), L"", v, 64, file.c_str())) return;
+    std::thread([=, to = win] {
+        J m = igdbSearch(name); if (m.a.empty()) return;
+        std::string q = "fields hastily,normally,completely; where game_id = " + std::to_string(_wtoi(m.a[0][L"id"].s.c_str())) + ";";
+        wstring cid = ask(L"keys.ini", L"igdb", L"id");
+        J t = parseText(http(L"https://id.twitch.tv/oauth2/token?grant_type=client_credentials&client_id=" + cid + L"&client_secret=" + ask(L"keys.ini", L"igdb", L"secret"), L"", ""));
+        J r = parseText(http(L"https://api.igdb.com/v4/game_time_to_beats", L"Client-ID: " + cid + L"\r\nAuthorization: Bearer " + t[L"access_token"].s, q.c_str()));
+        J g = r.a.empty() ? J() : r.a[0];
+        auto num = [&](const wchar_t* k) { return g[k].s.empty() ? wstring(L"0") : g[k].s; };
+        wstring out = num(L"hastily") + L"," + num(L"normally") + L"," + num(L"completely");
+        auto* f = new std::function<void()>([=] { WritePrivateProfileStringW(L"ttb", id.c_str(), out.c_str(), file.c_str()); redraw(); });
+        if (!PostMessageW(to, WM_APP + 2, 0, (LPARAM)f)) delete f;
+    }).detach();
+}
