@@ -22,27 +22,37 @@ function wait($op, $type) { $t = $as.MakeGenericMethod($type).Invoke($null, @($o
 $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]
 $null = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType=WindowsRuntime]
 $m = wait ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
-$last = ''
+$null = [Windows.Storage.Streams.IRandomAccessStreamReference, Windows.Storage.Streams, ContentType=WindowsRuntime]
+$null = [Windows.Storage.Streams.IInputStream, Windows.Storage.Streams, ContentType=WindowsRuntime]
+$asRead = [System.IO.WindowsRuntimeStreamExtensions].GetMethod('AsStreamForRead', [type[]]@([Windows.Storage.Streams.IInputStream]))
+$last = ''; $tick = 0; $title = ''; $artist = ''; $pos = 0; $end = 0
 while (Get-Process -Id $parent -ErrorAction SilentlyContinue) {
-  $title = ''; $artist = ''
   try {
     $s = $m.GetCurrentSession()
     if ($s) {
-      $p = wait ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
-      $title = $p.Title; $artist = $p.Artist
-      if ("$title$artist" -ne $last -and $p.Thumbnail) {
-        $st = wait ($p.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
-        $f = [IO.File]::Create("$dir\media.img"); [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($st).CopyTo($f); $f.Close()
-        $last = "$title$artist"
+      $t = $s.GetTimelineProperties(); $pos = [int]$t.Position.TotalSeconds; $end = [int]$t.EndTime.TotalSeconds
+      if (Test-Path "$dir\media.cmd") {
+        $d = [int](Get-Content "$dir\media.cmd"); Remove-Item "$dir\media.cmd"
+        $null = wait ($s.TryChangePlaybackPositionAsync([long]([Math]::Max(0, $pos + $d)) * 10000000)) ([bool])
       }
-    }
+      if ($tick % 5 -eq 0) {
+        $p = wait ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+        $title = $p.Title; $artist = $p.Artist
+        if ("$title$artist" -ne $last -and $p.Thumbnail) {
+          $st = wait ($p.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+          $f = [IO.File]::Create("$dir\media.img"); $asRead.Invoke($null, @($st)).CopyTo($f); $f.Close()
+          if ((Get-Item "$dir\media.img").Length) { $last = "$title$artist" }
+        }
+      }
+    } else { $title = ''; $artist = ''; $pos = 0; $end = 0 }
   } catch {}
-  [IO.File]::WriteAllText("$dir\media.txt", "$title`n$artist`n")
-  Start-Sleep -Milliseconds 1500
+  try { [IO.File]::WriteAllText("$dir\media.txt", "$title`n$artist`n$pos $end`n") } catch {}
+  $tick++; Start-Sleep -Milliseconds 300
 }
 )PS";
 static HANDLE mediaProc;
 static wstring mediaTitle, mediaArtist;
+static int mediaPos, mediaEnd;
 // Runs only while the main menu is open.
 static void mediaUpdate(bool open) {
     wstring dir = data() + L"cache";
@@ -65,7 +75,12 @@ static void mediaUpdate(bool open) {
     wstring all = w; size_t a = all.find(L'\n'), b = a == wstring::npos ? a : all.find(L'\n', a + 1);
     if (b == wstring::npos) return;
     wstring title = all.substr(0, a), artist = all.substr(a + 1, b - a - 1);
+    int p_ = mediaPos, e_ = mediaEnd; swscanf(all.c_str() + b + 1, L"%d %d", &mediaPos, &mediaEnd); if (p_ != mediaPos || e_ != mediaEnd) redraw();
     if (title != mediaTitle || artist != mediaArtist) { mediaTitle = title; mediaArtist = artist; drop(covers[950000]); covers.erase(950000); redraw(); }
     if (!busy && rt && !covers.count(950000) && !title.empty() && GetFileAttributesW((dir + L"\\media.img").c_str()) != INVALID_FILE_ATTRIBUTES)
         request(950000, dir + L"\\media.img", 480, 0);
+}
+static void mediaSeek(int seconds) {
+    HANDLE h = CreateFileW((data() + L"cache\\media.cmd").c_str(), GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0); DWORD n;
+    if (h != INVALID_HANDLE_VALUE) { std::string t = std::to_string(seconds); WriteFile(h, t.data(), (DWORD)t.size(), &n, 0); CloseHandle(h); }
 }
