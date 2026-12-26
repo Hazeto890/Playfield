@@ -394,8 +394,54 @@ static void drawScrape(float W, ID2D1SolidColorBrush* b) {
     text(status, 22, false, accent, {260, 1031, W - 80, 1065});
     hintsRight(W, {{Btn::B, L"Back", -1}});
 }
+// Extensions: extensions\\<folder>\\extension.json. Delete the folder to detach one.
+static wstring findExtension(const wchar_t* type) {
+    wstring root = here() + L"extensions\\", out; WIN32_FIND_DATAW f;
+    HANDLE h = FindFirstFileW((root + L"*").c_str(), &f);
+    if (h == INVALID_HANDLE_VALUE) return out;
+    do {
+        if (!(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || f.cFileName[0] == L'.') continue;
+        wstring dir = root + f.cFileName + L"\\";
+        HANDLE x = CreateFileW((dir + L"extension.json").c_str(), GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+        if (x == INVALID_HANDLE_VALUE) continue;
+        std::string t(4096, 0); DWORD n = 0; ReadFile(x, &t[0], 4096, &n, 0); CloseHandle(x); t.resize(n);
+        J j = parseText(t);
+        if (j[L"type"].s == type && !j[L"run"].s.empty()) out = dir + j[L"run"].s;
+    } while (out.empty() && FindNextFileW(h, &f));
+    FindClose(h); return out;
+}
+static HANDLE extProc;
+static wstring extId;
+static void extensionDone() {
+    if (!extProc || WaitForSingleObject(extProc, 0) != WAIT_OBJECT_0) return;
+    CloseHandle(extProc); extProc = 0;
+    HANDLE x = CreateFileW((data() + L"cache\\times.txt").c_str(), GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    if (x == INVALID_HANDLE_VALUE) return;
+    char t[64] = {}; DWORD n = 0; ReadFile(x, t, 63, &n, 0); CloseHandle(x);
+    wstring v(t, t + n);
+    WritePrivateProfileStringW(L"hltb", extId.c_str(), v.c_str(), (data() + L"ttb.ini").c_str());
+    redraw();
+}
+static void runExtension(int game) {
+    static std::map<wstring, bool> tried;
+    wstring id = games[game].id, name = games[game].f[0];
+    wchar_t v[64];
+    if (extProc || tried[id] || GetPrivateProfileStringW(L"hltb", id.c_str(), L"", v, 64, (data() + L"ttb.ini").c_str())) return;
+    tried[id] = true;
+    wstring script = findExtension(L"times");
+    if (script.empty()) return;
+    CreateDirectoryW((data() + L"cache").c_str(), 0);
+    wstring out = data() + L"cache\\times.txt"; DeleteFileW(out.c_str());
+    name.erase(std::remove(name.begin(), name.end(), L'"'), name.end());
+    wstring args = L"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + script + L"\" -Name \"" + name + L"\" -Out \"" + out + L"\"";
+    SHELLEXECUTEINFOW e{sizeof e};
+    e.fMask = SEE_MASK_NOCLOSEPROCESS; e.lpFile = L"powershell.exe"; e.lpParameters = args.c_str(); e.nShow = SW_HIDE;
+    if (ShellExecuteExW(&e)) { extProc = e.hProcess; extId = id; }
+}
 // Time to beat from IGDB, cached in data\\ttb.ini as seconds.
 static void fetchTimes(int game) {
+    if (timeSource == 2) return;
+    if (timeSource == 0) { runExtension(game); return; }
     static std::map<wstring, bool> tried;
     wstring id = games[game].id, name = games[game].f[0], file = data() + L"ttb.ini";
     if (tried[id] || !hasIgdb()) return;

@@ -116,6 +116,9 @@ static int btnH = 72, bThick = 4, bGlow = 5, bSel, hintPad = 34, hintMask[5] = {
 static float holdP;
 static int menuX, menuY, tabStyle, tabColor, arrows = 1, counter = 1, cdMs = 300, chMs = 300, ldMs = 280, lhMs = 280, coverD, coverH;
 static float transC;
+static int timeSource;
+static const wchar_t* timeNames[] = {L"Extension", L"IGDB", L"Off"};
+static const wchar_t* timeSection() { return timeSource == 0 ? L"hltb" : timeSource == 1 ? L"ttb" : L"off"; }
 static int hiAlpha = 65, loAlpha = 35, hiSharp, showGenre, barTone, barGloss = 14, barLine = 1, clockX, clockY, clockPad = 22, clockSep, playerAero = 1, playerX, playerY, playerSize = 100;
 static int showTitle = 1, showPlayed = 1, coverDrop, mainHints = 1, topLine = 1, playGlow, showTime, mbtn = 2;
 static wstring query;
@@ -468,7 +471,7 @@ static const Opt opts[] = {
     {L"Settings row gap",L"setgap",&setGap,0,20,1,0,0}, {L"Settings selector colour",L"setsel",&setSel,0,4,1,0,pickNames}, {L"Main menu selector colour",L"menusel",&menuSel,0,4,1,0,pickNames},
     {L"Clock side position",L"clockx",&clockX,-300,40,4,0,0}, {L"Clock height",L"clocky",&clockY,-30,120,4,0,0}, {L"Clock spacing",L"clockpad",&clockPad,4,80,2,0,0}, {L"Clock separators",L"clocksep",&clockSep,0,1,1,0,onNames},
     {L"Player aero",L"playeraero",&playerAero,0,1,1,0,onNames}, {L"Player side position",L"playerx",&playerX,-500,300,10,0,0}, {L"Player height",L"playery",&playerY,-100,100,5,0,0}, {L"Player size %",L"playersize",&playerSize,60,115,5,0,0},
-    {L"Toggle and slider colour",L"ctlcolor",&ctlColor,0,4,1,0,ctlNames}, {L"Hide mouse on controller",L"hidemouse",&hideMouse,0,1,1,0,onNames},
+    {L"Time to beat source",L"timesource",&timeSource,0,2,1,0,timeNames}, {L"Toggle and slider colour",L"ctlcolor",&ctlColor,0,4,1,0,ctlNames}, {L"Hide mouse on controller",L"hidemouse",&hideMouse,0,1,1,0,onNames},
     {L"SteamGridDB key (A to type)",L"sgdb:key",0,0,0,0,0,0},
     {L"IGDB client ID (A to type)",L"igdb:id",0,0,0,0,0,0},
     {L"IGDB client secret (A to type)",L"igdb:secret",0,0,0,0,0,0},
@@ -566,7 +569,7 @@ static void resetAnimations(), resetTab(), loadStyles();
 static void loadFont(), cycleFont(int);
 static void cycleFace(int, int);
 static wstring faceName(int);
-static void fetchTimes(int);
+static void fetchTimes(int), extensionDone();
 static wstring keySaved(const wchar_t*);
 static void drawScrape(float W, ID2D1SolidColorBrush* b);
 static void scrapeCommit(), scrapeConfirm(), scrapeNav(int, int), scrape(), fetchWeather(), autoDownload(int, wstring, int), scrollArt(int);
@@ -665,7 +668,7 @@ static void homeButtons(float W, float top, ID2D1SolidColorBrush* b) {
                                              {1 - cut, D2D1::ColorF(0, 0, 0, hiSharp ? loAlpha / 100.f : 0)}, {1, D2D1::ColorF(0, 0, 0, loAlpha / 100.f)}};
                 ID2D1GradientStopCollection* c_ = 0; ID2D1LinearGradientBrush* g_ = 0;
                 if (SUCCEEDED(rt->CreateGradientStopCollection(st_, 4, &c_)) && SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({0, play_.top}, {0, play_.bottom}), c_, &g_)))
-                    rt->DrawRoundedRectangle(line, g_, 2.5f);
+                    rt->DrawRoundedRectangle(line, g_, 1.5f);
                 drop(g_); drop(c_);
             }
             b->SetColor(D2D1::ColorF(accent));
@@ -775,17 +778,17 @@ static void drawCards(float W, float e, ID2D1SolidColorBrush* b) {
             rt->PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_ALIASED);
             text(g.f[7], 20, false, 0xdde1e6, {area.left, area.top - descScroll, area.right, area.top - descScroll + 3000});
             rt->PopAxisAlignedClip();
-            text(L"TIME TO BEAT  (IGDB)", 17, true, 0x9aa0a6, {mid + 60, top + 26, W - 60, top + 52});
-            wchar_t tv[64]; GetPrivateProfileStringW(L"ttb", games[sel].id.c_str(), L"", tv, 64, (data() + L"ttb.ini").c_str());
+            text(timeSource ? L"TIME TO BEAT  (IGDB)" : L"HOWLONGTOBEAT", 17, true, 0x9aa0a6, {mid + 60, top + 26, W - 60, top + 52});
+            wchar_t tv[64]; GetPrivateProfileStringW(timeSection(), games[sel].id.c_str(), L"", tv, 64, (data() + L"ttb.ini").c_str());
             int secs[3] = {0, 0, 0}; swscanf(tv, L"%d,%d,%d", secs, secs + 1, secs + 2);
-            const wchar_t* heads[] = {L"HASTILY", L"NORMALLY", L"COMPLETELY"};
+            const wchar_t* heads[] = {timeSource ? L"HASTILY" : L"MAIN", timeSource ? L"NORMALLY" : L"+ EXTRAS", timeSource ? L"COMPLETELY" : L"100%"};
             for (int i = 0; i < 3; i++) {
                 float x = mid + 60 + i * 200.f; wchar_t n[16] = L"-";
                 if (secs[i]) wsprintfW(n, L"%d.%d h", secs[i] / 3600, secs[i] % 3600 / 360);
                 text(heads[i], 16, true, 0x9aa0a6, {x, top + 66, x + 195, top + 90});
                 text(n, 38, true, i ? 0xffffff : accent, {x, top + 96, x + 195, top + 150});
             }
-            if (!secs[0] && !secs[1] && !secs[2]) text(*tv ? L"No times listed for this game" : L"Needs IGDB keys; loads when opened", 20, false, 0xbbbbbb, {mid + 60, top + 170, W - 60, top + 200});
+            if (!secs[0] && !secs[1] && !secs[2]) text(*tv ? L"No times listed for this game" : L"Loading, or the source is unavailable", 20, false, 0xbbbbbb, {mid + 60, top + 170, W - 60, top + 200});
             }
 static UINT32 pickColour(int i) { const UINT32 c[] = {0xffffff, accent, 0xff92bd, 0xe3c04f, 0x4fa3ff}; return c[i]; }
 static void fade2(D2D1_RECT_F r, D2D1_POINT_2F a, D2D1_POINT_2F z, UINT32 c0, float a0, UINT32 c1, float a1) {
@@ -1146,7 +1149,7 @@ static void paint(RECT dirty) {
             float ly = rowTop(W) - 32 - genreHeight() - (showTime ? 100 : 0); fam = 1;
             if (showTime) {
                 const wstring info = played(sel); const size_t cut = info.find(L"  \u2022  ");
-                int secs = 0; wchar_t tv[64]; GetPrivateProfileStringW(L"ttb", g.id.c_str(), L"", tv, 64, (data() + L"ttb.ini").c_str()); swscanf(tv, L"%*d,%d", &secs);
+                int secs = 0; wchar_t tv[64]; GetPrivateProfileStringW(timeSection(), g.id.c_str(), L"", tv, 64, (data() + L"ttb.ini").c_str()); swscanf(tv, timeSource ? L"%*d,%d" : L"%d", &secs);
                 const wstring heads[] = {L"PLAY TIME", L"LAST PLAYED", L"TIME TO BEAT"};
                 const wstring vals[] = {info.substr(7, cut - 7), info.substr(cut + 5), secs ? std::to_wstring(secs / 3600) + L" h" : L""};
                 float bx = 80, top_ = rowTop(W) - 100; fam = 0;
@@ -1922,6 +1925,7 @@ static void poll() {
         if (state == DETAILS || state == BROWSE) { run(trans, det ? ldMs : lhMs); run(transC, det ? cdMs : chMs); }
     }
     mediaUpdate(state == MENU);
+    extensionDone();
     if (state == DETAILS && !games.empty()) fetchTimes(sel);
     if (state == LAUNCHING) { watchLaunch(); redraw(); }
     if (state == PLAYING || IsIconic(win)) return;
