@@ -30,7 +30,7 @@ while (Get-Process -Id $parent -ErrorAction SilentlyContinue) {
   try {
     $s = $m.GetCurrentSession()
     if ($s) {
-      $t = $s.GetTimelineProperties(); $pos = [int]$t.Position.TotalSeconds; $end = [int]$t.EndTime.TotalSeconds
+      $t = $s.GetTimelineProperties(); $sec = $t.Position.TotalSeconds; if ($s.GetPlaybackInfo().PlaybackStatus -eq 'Playing') { $sec += ([DateTimeOffset]::Now - $t.LastUpdatedTime).TotalSeconds }; $pos = [int][Math]::Min($sec, $t.EndTime.TotalSeconds); $end = [int]$t.EndTime.TotalSeconds
       if (Test-Path "$dir\media.cmd") {
         $d = [int](Get-Content "$dir\media.cmd"); Remove-Item "$dir\media.cmd"
         $null = wait ($s.TryChangePlaybackPositionAsync([long]([Math]::Max(0, $pos + $d)) * 10000000)) ([bool])
