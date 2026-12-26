@@ -117,6 +117,7 @@ static int btnH = 72, bThick = 4, bGlow = 5, bSel, hintPad = 34, hintMask[5] = {
 static float holdP;
 static int menuX, menuY, tabStyle, tabColor, arrows = 1, counter = 1, cdMs = 300, chMs = 300, ldMs = 280, lhMs = 280, coverD, coverH;
 static float transC;
+static int clockYear = 1, clockRight, statAero = 1;
 static int marL = 80, marR = 80, marB = 160, mirGap = 6, osdKey;
 static const wchar_t* osdNames[] = {L"Ctrl+Shift+O", L"Ctrl+Shift+F12", L"F12", L"Scroll Lock"};
 
@@ -468,7 +469,7 @@ static const Opt opts[] = {
     {L"Menu title side position",L"menux",&menuX,-40,200,4,0,0}, {L"Menu title height",L"menuy",&menuY,-40,100,4,0,0},
     {L"Settings text size",L"settext",&setText,16,34,1,0,0}, {L"Settings row height",L"setrow",&setRow,36,80,2,0,0},
     {L"Settings row gap",L"setgap",&setGap,0,20,1,0,0}, {L"Settings selector colour",L"setsel",&setSel,0,4,1,0,pickNames}, {L"Main menu selector colour",L"menusel",&menuSel,0,4,1,0,pickNames},
-    {L"Clock side position",L"clockx",&clockX,-300,40,4,0,0}, {L"Clock height",L"clocky",&clockY,-30,120,4,0,0}, {L"Clock spacing",L"clockpad",&clockPad,4,80,2,0,0}, {L"Clock separators",L"clocksep",&clockSep,0,1,1,0,onNames},
+    {L"Show year",L"clockyear",&clockYear,0,1,1,0,onNames}, {L"Time right of the date",L"clockright",&clockRight,0,1,1,0,onNames}, {L"Clock side position",L"clockx",&clockX,-300,40,4,0,0}, {L"Clock height",L"clocky",&clockY,-30,120,4,0,0}, {L"Clock spacing",L"clockpad",&clockPad,4,80,2,0,0}, {L"Clock separators",L"clocksep",&clockSep,0,1,1,0,onNames},
     {L"Player aero",L"playeraero",&playerAero,0,1,1,0,onNames}, {L"Player side position",L"playerx",&playerX,-500,300,10,0,0}, {L"Player height",L"playery",&playerY,-100,100,5,0,0}, {L"Player size %",L"playersize",&playerSize,60,115,5,0,0},
     {L"Toggle and slider colour",L"ctlcolor",&ctlColor,0,4,1,0,ctlNames}, {L"Hide mouse on controller",L"hidemouse",&hideMouse,0,1,1,0,onNames},
     {L"SteamGridDB key (A to type)",L"sgdb:key",0,0,0,0,0,0},
@@ -501,7 +502,7 @@ static const Opt opts[] = {
     {L"Play button width",L"btnw",&btnW,150,600,10,4,0},
     {L"Button corner",L"btnround",&btnRound,0,60,2,4,0},
     {L"Play text offset",L"playoff",&playOff,-100,100,2,4,0}, {L"Aero side buttons",L"btnaero",&btnAero,0,1,1,4,onNames}, {L"Title below cover",L"showtitle",&showTitle,0,1,1,4,onNames}, {L"Play details below cover",L"showplayed",&showPlayed,0,1,1,4,onNames}, {L"Cover list bottom margin",L"marginb",&marB,40,260,4,4,0}, {L"Cover list left margin",L"marginl",&marL,0,240,4,4,0}, {L"Cover list right margin",L"marginr",&marR,0,240,4,4,0}, {L"Mirror distance",L"mirrorgap",&mirGap,0,60,2,4,0}, {L"Performance overlay hotkey (RTSS)",L"osdkey",&osdKey,0,3,1,4,osdNames}, {L"Hint bar on main screen",L"mainhints",&mainHints,0,1,1,4,onNames},
-    {L"Button top highlight",L"topline",&topLine,0,1,1,4,onNames}, {L"Play button glow",L"playglow",&playGlow,0,1,1,4,glowModes}, {L"Stat boxes above Play",L"showtime",&showTime,0,1,1,4,onNames}, {L"Button highlight %",L"hialpha",&hiAlpha,0,100,5,4,0}, {L"Button shadow %",L"loalpha",&loAlpha,0,100,5,4,0}, {L"Sharp highlight edge",L"hisharp",&hiSharp,0,1,1,4,onNames}, {L"Genre below cover",L"showgenre",&showGenre,0,1,1,4,onNames}, {L"Line under logo",L"submode",&subMode,0,1,1,4,subNames}, {L"Title side margin",L"titlemx",&titleMX,-60,200,4,4,0}, {L"Title top margin",L"titlemy",&titleMY,-30,80,2,4,0}, {L"Title to details gap",L"titlegap",&titleGap,-10,60,2,4,0},
+    {L"Button top highlight",L"topline",&topLine,0,1,1,4,onNames}, {L"Play button glow",L"playglow",&playGlow,0,1,1,4,glowModes}, {L"Aero stat boxes",L"stataero",&statAero,0,1,1,4,onNames}, {L"Stat boxes above Play",L"showtime",&showTime,0,1,1,4,onNames}, {L"Button highlight %",L"hialpha",&hiAlpha,0,100,5,4,0}, {L"Button shadow %",L"loalpha",&loAlpha,0,100,5,4,0}, {L"Sharp highlight edge",L"hisharp",&hiSharp,0,1,1,4,onNames}, {L"Genre below cover",L"showgenre",&showGenre,0,1,1,4,onNames}, {L"Line under logo",L"submode",&subMode,0,1,1,4,subNames}, {L"Title side margin",L"titlemx",&titleMX,-60,200,4,4,0}, {L"Title top margin",L"titlemy",&titleMY,-30,80,2,4,0}, {L"Title to details gap",L"titlegap",&titleGap,-10,60,2,4,0},
     {L"Play triangle size %",L"trisize",&triSize,50,200,5,4,0}, {L"Triangle to text",L"trigap",&triGap,0,60,2,4,0}, {L"Aero button brightness",L"aerotone",&aeroTone,-80,80,5,4,0}, {L"Aero follows left gradient",L"aeroleft",&aeroLeft,0,1,1,4,onNames},
     {L"Button height",L"btnh",&btnH,40,120,4,4,0}, {L"Button selector colour",L"bselcolor",&bSel,0,3,1,4,selNames}, {L"Button selector thickness",L"bthick",&bThick,1,10,1,4,0}, {L"Button glow",L"bglow",&bGlow,0,10,1,4,0},
     {L"Aero brightness",L"bartone",&barTone,-80,80,5,5,0}, {L"Aero white fade %",L"bargloss",&barGloss,0,60,2,5,0}, {L"Aero top line",L"barline",&barLine,0,1,1,5,onNames}, {L"Show Menu",L"h0",&hintMask[0],0,1,1,5,onNames}, {L"Show Play",L"h1",&hintMask[1],0,1,1,5,onNames}, {L"Show Details",L"h2",&hintMask[2],0,1,1,5,onNames}, {L"Show Jump",L"h3",&hintMask[3],0,1,1,5,onNames}, {L"Show Options",L"h4",&hintMask[4],0,1,1,5,onNames},
@@ -555,7 +556,7 @@ static int optCount() { int n = 0; for (auto& o : opts) n += o.tab == stab; retu
 struct Group { int tab; const wchar_t *name, *keys; };   // "#Text" is a section heading
 static const Group groups[] = {
     {0, L"Library", L"#Games @folder hidemouse #Online keys sgdb:key igdb:id igdb:secret"},
-    {0, L"Clock", L"clockx clocky clockpad clocksep"},
+    {0, L"Clock", L"clockyear clockright clockx clocky clockpad clocksep"},
     {0, L"In-game overlay", L"osdkey"},
     {1, L"Layout", L"#Covers columns spacing corner tallratio #Wide cover horizontal wideratio hideleft #List leftlock loop marginl marginr marginb"},
     {1, L"Fonts", L"#Main font #Per text style telem tfont tvar tsize tshadow talpha"},
@@ -563,7 +564,7 @@ static const Group groups[] = {
     {1, L"Effects", L"#Shadow shadowdir shadowdist #Mirror mirrorsel mirrorall mirrorgap"},
     {1, L"Background", L"#Art bgmode bgheight #Gradients gradient leftgradient detgrad detleft"},
     {1, L"Menus", L"#Look setbg menusel setsel ctlcolor #Settings tabs tabstyle tabcolor #Settings rows settext setrow setgap arrows counter #Main menu menux menuy #Hold ring ringsize ringw ringline"},
-    {2, L"Game info", L"#Logo logo logosize submode #Under cover showtitle showplayed showgenre titlemx titlemy titlegap #Above buttons showtime"},
+    {2, L"Game info", L"#Logo logo logosize submode #Under cover showtitle showplayed showgenre titlemx titlemy titlegap #Above buttons showtime stataero"},
     {2, L"Buttons", L"#Size btnw btnh btnround playoff trisize trigap #Selector bselcolor bthick btngap bglow playglow #Highlight topline hialpha loalpha hisharp #Aero playaero btnaero aerotone aeroleft"},
     {2, L"Hint bar", L"#Bar mainhints barstyle barheight bartone bargloss barline #Text hintpad iconsize hintsize hintbold hintcaps hintshadow #Show h0 h1 h2 h3 h4"},
     {2, L"Details page", L"cardaero cardtone cardgrad"},
@@ -697,7 +698,7 @@ static void homeButtons(float W, float top, ID2D1SolidColorBrush* b) {
                                              {1 - cut, D2D1::ColorF(0, 0, 0, hiSharp ? loAlpha / 100.f : 0)}, {1, D2D1::ColorF(0, 0, 0, loAlpha / 100.f)}};
                 ID2D1GradientStopCollection* c_ = 0; ID2D1LinearGradientBrush* g_ = 0;
                 if (SUCCEEDED(rt->CreateGradientStopCollection(st_, 4, &c_)) && SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({0, play_.top}, {0, play_.bottom}), c_, &g_)))
-                    rt->DrawRoundedRectangle(line, g_, .75f);
+                    rt->DrawRoundedRectangle(line, g_, .45f);
                 drop(g_); drop(c_);
             }
             b->SetColor(D2D1::ColorF(accent));
@@ -1045,13 +1046,22 @@ static void backToGame() {
     ShowWindow(win, SW_MINIMIZE); freeArt(); takeFocus(gameWnd);
 }
 static void openOverlay() {                    // one tiny screenshot is all it keeps
-    shot.assign(96 * 54 * 4, 0);
-    BITMAPINFO bi{}; bi.bmiHeader = {sizeof(BITMAPINFOHEADER), 96, -54, 1, 32, BI_RGB};
+    shot.assign(192 * 108 * 4, 0);
+    BITMAPINFO bi{}; bi.bmiHeader = {sizeof(BITMAPINFOHEADER), 192, -108, 1, 32, BI_RGB};
     void* bits = 0; HDC sc = GetDC(0), mem = CreateCompatibleDC(sc);
     HBITMAP bm = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, 0, 0);
     HGDIOBJ old = SelectObject(mem, bm); SetStretchBltMode(mem, HALFTONE);
-    StretchBlt(mem, 0, 0, 96, 54, sc, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SRCCOPY);
+    StretchBlt(mem, 0, 0, 192, 108, sc, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SRCCOPY);
     GdiFlush(); if (bits) memcpy(shot.data(), bits, shot.size());
+    for (int pass = 0; pass < 6; pass++) {
+        const std::vector<BYTE> src = shot; const bool across = pass % 2 == 0;
+        for (int y = 0; y < 108; y++) for (int x = 0; x < 192; x++) for (int c = 0; c < 3; c++) {
+            int sum = 0;
+            for (int q = -3; q <= 3; q++)
+                sum += src[((across ? y : std::max(0, std::min(107, y + q))) * 192 + (across ? std::max(0, std::min(191, x + q)) : x)) * 4 + c];
+            shot[(y * 192 + x) * 4 + c] = (BYTE)(sum / 7);
+        }
+    }
     SelectObject(mem, old); DeleteObject(bm); DeleteDC(mem); ReleaseDC(0, sc);
     go(INGAME); ShowWindow(win, SW_RESTORE); onTop(true); takeFocus(win);
 }
@@ -1220,7 +1230,8 @@ static void paint(RECT dirty) {
                 for (int i = 0; i < 2; i++) {
                     if (vals[i].empty()) continue;
                     const float bw = std::max(textWidth(vals[i], 26, true), textWidth(heads[i], 14, true)) + 38;
-                    b->SetColor(D2D1::ColorF(0x14161c, .55f)); rt->FillRoundedRectangle({{bx, top_, bx + bw, top_ + 80}, 12, 12}, b);
+                    if (statAero) aeroFill(W, {{bx, top_, bx + bw, top_ + 80}, 12, 12}, -30, false);
+                    else { b->SetColor(D2D1::ColorF(0x14161c, .55f)); rt->FillRoundedRectangle({{bx, top_, bx + bw, top_ + 80}, 12, 12}, b); }
                     text(heads[i], 14, true, 0xb4b8bf, {bx + 18, top_ + 13, bx + bw + 20, top_ + 34});
                     text(vals[i], 26, true, 0xffffff, {bx + 18, top_ + 36, bx + bw + 20, top_ + 74});
                     bx += bw + 16;
@@ -1259,7 +1270,7 @@ static void paint(RECT dirty) {
     if (state == MENU || state == INGAME) {
         const float px = -(1 - page) * 520;
         if (state == INGAME) {
-            if (!shotBmp && !shot.empty()) rt->CreateBitmap(D2D1::SizeU(96, 54), shot.data(), 384, D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)), &shotBmp);
+            if (!shotBmp && !shot.empty()) rt->CreateBitmap(D2D1::SizeU(192, 108), shot.data(), 768, D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)), &shotBmp);
             if (shotBmp) rt->DrawBitmap(shotBmp, D2D1::RectF(0, 0, W, 1080));
         } else drawBlur(W, {0, 0, W, 1080});
         box({0, 0, W, 1080}, 0, .35f * page);
@@ -1438,8 +1449,8 @@ static void paint(RECT dirty) {
     if (state == SEARCH || state == FILTER) drawFinder(W, b);
     fam = 4;
     if (state != LAUNCHING) {
-        wchar_t day[40] = L""; GetDateFormatEx(LOCALE_NAME_INVARIANT, 0, 0, L"ddd, MMM d, yyyy", day, 40, 0);
-        const wstring parts[] = {day, clock, weather};
+        wchar_t day[40] = L""; GetDateFormatEx(LOCALE_NAME_INVARIANT, 0, 0, clockYear ? L"ddd, MMM d, yyyy" : L"ddd, MMM d", day, 40, 0);
+        const wstring parts[] = {clockRight ? wstring(clock) : wstring(day), clockRight ? wstring(day) : wstring(clock), weather};
         float cx_ = W - 60 + clockX;
         for (int i = 0; i < 3; i++) {
             if (parts[i].empty()) continue;
@@ -1998,7 +2009,7 @@ static void poll() {
         was = now_b; return;
     }
     if (IsIconic(win)) return;
-    if (state != INGAME && !games.empty()) {
+    if (!games.empty()) {
         RECT rc; GetClientRect(win, &rc);
         float k = rc.bottom / 1080.f, W = rc.right / k, c = camTarget(W), x = (float)pos;
         if (rt && !busy && state == EDIT && tab == 2)
@@ -2009,7 +2020,7 @@ static void poll() {
         if (rt && !busy && state == SCRAPE)
             for (int i = 0; i < 8 && pageAt + i < (int)arts.size(); i++)
                 if (!covers.count(900000 + pageAt + i) && !arts[pageAt + i].file.empty()) { request(900000 + pageAt + i, arts[pageAt + i].file, 420, 0); break; }
-        if (rt && !busy) {
+        if (rt && !busy && state != INGAME) {
             if (bgFor != sel && GetTickCount64() - moved > 220) { bgFor = sel; request(-1 - sel, games[sel].f[5], rc.right, 0); }
             else if ([&] {
                 for (int o : {0, 1, -1, 2, -2}) {
