@@ -114,6 +114,9 @@ static float ip = 1;
 static int scMode, defCurves[7][4];
 static int btnH = 72, bThick = 4, bGlow = 5, bSel, hintPad = 34, hintMask[5] = {1, 1, 1, 1, 1}, ringW = 5, ringLine = 1;
 static float holdP;
+static int setBg, setText = 24, setRow = 58, setGap = 4, setSel, menuSel;
+static const wchar_t* bgStyleNames[] = {L"Vice purple", L"Blurred game art", L"Menu navy", L"Black", L"Accent fade"};
+static const wchar_t* pickNames[] = {L"White", L"Accent", L"Pink", L"Gold", L"Blue"};
 static int selGap = 1, btnGap = 1, playAero, detGrad, detLeft, cardAero, cardTone, cardGrad;
 static float trans;
 static int aeroTone = 0, aeroLeft, triSize = 100, triGap = 16, titleMX, titleMY, titleGap, subMode;
@@ -448,6 +451,8 @@ static const wchar_t* animList[] = {L"Scrolling", L"Background", L"Logo", L"Menu
 static const wchar_t* animKeys[5][4] = {{L"scmode", L"scms", L"q0", L"c0"}, {L"bgstyle", L"bgms", L"q1", L"c1"}, {L"lgstyle", L"lgms", L"q2", L"c2"}, {L"mnms", L"q3", L"c3"}, {L"imgms", L"q6", L"c6"}};
 static const Opt opts[] = {
     {L"Games folder (A to choose)",0,0,0,0,0,0,0}, {L"Font (fonts folder)",L"font",0,0,0,0,0,0},
+    {L"Settings and menu background",L"setbg",&setBg,0,4,1,0,bgStyleNames}, {L"Settings text size",L"settext",&setText,16,34,1,0,0}, {L"Settings row height",L"setrow",&setRow,36,80,2,0,0},
+    {L"Settings row gap",L"setgap",&setGap,0,20,1,0,0}, {L"Settings selector colour",L"setsel",&setSel,0,4,1,0,pickNames}, {L"Main menu selector colour",L"menusel",&menuSel,0,4,1,0,pickNames},
     {L"Toggle and slider colour",L"ctlcolor",&ctlColor,0,4,1,0,ctlNames}, {L"Hide mouse on controller",L"hidemouse",&hideMouse,0,1,1,0,onNames},
     {L"SteamGridDB key (A to type)",L"sgdb:key",0,0,0,0,0,0},
     {L"IGDB client ID (A to type)",L"igdb:id",0,0,0,0,0,0},
@@ -544,6 +549,7 @@ static void loadFont(), cycleFont(int);
 static void cycleFace(int, int);
 static wstring faceName(int);
 static void fetchTimes(int);
+static wstring keySaved(const wchar_t*);
 static void drawScrape(float W, ID2D1SolidColorBrush* b);
 static void scrapeCommit(), scrapeConfirm(), scrapeNav(int, int), scrape(), fetchWeather(), autoDownload(int, wstring, int), scrollArt(int);
 static float textWidth(const wstring& s, float size, bool bold) {
@@ -743,6 +749,147 @@ static void drawCards(float W, float e, ID2D1SolidColorBrush* b) {
             }
             if (!secs[0] && !secs[1] && !secs[2]) text(*tv ? L"No times listed for this game" : L"Needs IGDB keys; loads when opened", 20, false, 0xbbbbbb, {mid + 60, top + 170, W - 60, top + 200});
             }
+static UINT32 pickColour(int i) { const UINT32 c[] = {0xffffff, accent, 0xff92bd, 0xe3c04f, 0x4fa3ff}; return c[i]; }
+static void fade2(D2D1_RECT_F r, D2D1_POINT_2F a, D2D1_POINT_2F z, UINT32 c0, float a0, UINT32 c1, float a1) {
+    ID2D1GradientStopCollection* st = 0; ID2D1LinearGradientBrush* gr = 0;
+    D2D1_GRADIENT_STOP stops[2] = {{0, D2D1::ColorF(c0, a0)}, {1, D2D1::ColorF(c1, a1)}};
+    if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &st)) && SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(a, z), st, &gr)))
+        rt->FillRectangle(r, gr);
+    drop(gr); drop(st);
+}
+// Shared by Settings and the main menu so they look like one family.
+static void panelBg(float W, D2D1_RECT_F r) {
+    UINT32 top = 0x96508a, bottom = 0x432a50;
+    if (setBg == 1) { drawBlur(W, r); top = bottom = 0x101014; }
+    if (setBg == 2) top = bottom = 0x17131f;
+    if (setBg == 3) top = bottom = 0x000000;
+    if (setBg == 4) { top = accent; bottom = 0x14121a; }
+    fade2(r, {r.right, r.top}, {r.left, r.bottom}, top, setBg == 1 ? .7f : 1, bottom, setBg == 1 ? .7f : 1);
+}
+static const wchar_t* describe(const wchar_t* key) {
+    static const std::map<wstring, const wchar_t*> d = {
+        {L"setbg", L"Background of Settings and the main menu."}, {L"settext", L"Size of the text on this screen."}, {L"setrow", L"Height of each setting row."},
+        {L"setgap", L"Space between setting rows."}, {L"setsel", L"Colour of the highlighted setting."}, {L"menusel", L"Colour of the highlighted main menu item."},
+        {L"ctlcolor", L"Fill colour of toggles and sliders."}, {L"font", L"Main font, from the fonts folder."}, {L"hidemouse", L"Hides the pointer while you use a controller."},
+        {L"columns", L"How many covers fit across the screen."}, {L"spacing", L"Space between covers."}, {L"corner", L"Rounding of cover corners."},
+        {L"tallratio", L"Shape of vertical covers."}, {L"horizontal", L"Widens the selected cover to horizontal art."}, {L"wideratio", L"Shape of the wide cover."},
+        {L"leftlock", L"Keeps the selection on the left while the list scrolls."}, {L"hideleft", L"Hides covers left of the wide cover."}, {L"loop", L"The list starts again after the last game."},
+        {L"selgap", L"Distance between a cover and its selector."}, {L"btngap", L"Distance between a button and its selector."}, {L"glow", L"Strength of the glow around the selection."},
+        {L"bgmode", L"How art of another shape fills the screen."}, {L"bgheight", L"Art height in Custom height mode."}, {L"gradient", L"Darkness rising from the bottom."},
+        {L"leftgradient", L"Darkness coming from the left."}, {L"barstyle", L"Look of the button hint bar."}, {L"barheight", L"Height of the button hint bar."},
+        {L"hintpad", L"Space between button hints."}, {L"submode", L"What shows under the game logo."}, {L"aerotone", L"Lightens or darkens aero buttons."},
+        {L"maxcover", L"Larger downloads are scaled down to this width."}, {L"maxbg", L"Larger backgrounds are scaled down to this width."},
+        {L"detgrad", L"Keeps the bottom gradient on the details page."}, {L"detleft", L"Keeps the left gradient on the details page."}, {L"cardaero", L"Frosted look for the details cards."},
+        {L"telem", L"Which text the rows below change."}, {L"tvar", L"Weight or width offered by the font."}, {L"scmode", L"Classic easing, or your own curve."}};
+    auto i = d.find(key ? key : L"");
+    return i != d.end() ? i->second : L"";
+}
+static void settingsPage(float W, ID2D1SolidColorBrush* b) {
+    auto box = [&](D2D1_RECT_F r, UINT32 rgb, float a) { b->SetColor(D2D1::ColorF(rgb, a)); rt->FillRectangle(r, b); };
+    panelBg(W, {0, 0, W, 1080});
+    text(L"SETTINGS", 42, true, 0xffffff, {60, 36, 600, 96});
+    drawButton(rt, dw, Btn::LB, 60, 130);
+    float tx = 118;
+    D2D1_MATRIX_3X2_F old; rt->GetTransform(&old);
+    for (int i = 0; i < 11; i++) {
+        wstring name = setTabs[i]; CharUpperW(&name[0]);
+        float w = textWidth(name, 20, true) + 28;
+        rt->SetTransform(D2D1::Matrix3x2F::Skew(-9, 0, {tx, 130}) * old);
+        box({tx, 112, tx + w, 148}, i == stab ? 0xffffff : 0x000000, i == stab ? 1.f : .22f);
+        rt->SetTransform(old);
+        text(name, 20, true, i == stab ? 0x141414 : 0xf0f0f0, {tx + 13, 116, tx + w + 20, 148});
+        tx += w + 8;
+    }
+    drawButton(rt, dw, Btn::RB, tx + 6, 130);
+    const float X0 = stab == 6 ? 450.f : 60.f, X1 = W - 60, step = (float)(setRow + setGap), sz = (float)setText;
+    const UINT32 hi = pickColour(setSel);
+    if (stab == 6) {
+        for (int i = 0; i < 5; i++) {
+            float y = 180 + i * step; bool on = i == aSel;
+            if (on) box({60, y, 420, y + setRow}, hi, inRight ? .4f : 1.f);
+            box({60, y + setRow + setGap / 2.f, 420, y + setRow + setGap / 2.f + 1}, 0xffffff, .14f);
+            text(animList[i], sz, false, on && !inRight ? 0x141414 : 0xf5f5f5, {80, y + (setRow - sz * 1.35f) / 2, 420, y + setRow});
+        }
+        const int ids[] = {0, 1, 2, 3, 6}; const int c = ids[aSel];
+        auto P = [&](float px, float py) { return D2D1::Point2F(550 + px * 640, 900 - py * 360); };
+        box({450, 460, 1290, 1000}, 0x000000, .35f);
+        box({550, 540, 1190, 900}, 0xffffff, .05f);
+        b->SetColor(D2D1::ColorF(accent));
+        D2D1_POINT_2F prev = P(0, 0);
+        for (int n = 1; n <= 48; n++) { D2D1_POINT_2F p = P(n / 48.f, ease(c, n / 48.f)); rt->DrawLine(prev, p, b, 5); prev = p; }
+        for (int i = 0; i < 2; i++) {
+            D2D1_POINT_2F p = P(curves[c][i * 2] / 100.f, curves[c][i * 2 + 1] / 100.f);
+            bool on = editCurve == c && point == i;
+            b->SetColor(D2D1::ColorF(0x999999)); rt->DrawLine(P((float)i, (float)i), p, b, 2);
+            b->SetColor(D2D1::ColorF(on ? 0xffffff : accent)); rt->FillEllipse({p, on ? 16.f : 12.f, on ? 16.f : 12.f}, b);
+        }
+    }
+    const int rows = rowCount(), fit = std::max(1, (int)((stab == 6 ? 260 : 790) / step));
+    const int first = std::max(0, std::min(item - fit / 2, rows - fit));
+    for (int i = first; i < rows && i < first + fit; i++) {
+        const Opt& o = opts[rowOpt(i)];
+        const float y = 180 + (i - first) * step, mid = y + setRow / 2.f, ty = mid - sz * .68f;
+        const bool on = i == item && (stab != 6 || inRight);
+        const UINT32 ink = on ? 0x141414 : 0xf5f5f5;
+        if (on) { if (setSel) box({X0, y, X1, y + setRow}, hi, 1); else fade2({X0, y, X1, y + setRow}, {X0, y}, {X1, y}, 0xffffff, 1, 0xffffff, .55f); }
+        if (on && slideSel) { b->SetColor(D2D1::ColorF(0x141414)); rt->DrawRectangle({X0 + 2, y + 2, X1 - 2, y + setRow - 2}, b, 3); }
+        box({X0, y + setRow + setGap / 2.f, X1, y + setRow + setGap / 2.f + 1}, 0xffffff, .14f);
+        text(o.label, sz, false, ink, {X0 + 18, ty, X0 + 760, y + setRow});
+        wstring v;
+        const bool k = !o.v && o.key;
+        if (k && o.key[0] == L'q') { v = L"Custom"; for (int n = 0; n < 5; n++) if (std::equal(presetPts[n], presetPts[n] + 4, curves[o.key[1] - L'0'])) v = presetLabel[n]; }
+        else if (k && !wcscmp(o.key, L"tvar")) v = faceName(tElem);
+        else if (k && !wcscmp(o.key, L"tfont")) v = styles[tElem].font.empty() ? L"Same as main" : styles[tElem].font;
+        else if (k && o.key[0] == L'f') v = fontAt < (int)fontList.size() ? fontList[fontAt] : fontName;
+        else if (k && o.key[0] == L'c') v = L"Press A to edit";
+        else if (k) v = editing && i == item ? wstring(draft.size(), L'*') + L"_" : keySaved(o.key);
+        else if (!o.v) v = folderSetting();
+        else if (o.names) v = o.names[*o.v];
+        const bool choice = (o.v && o.names && o.names != onNames) || (k && wcschr(L"qtf", o.key[0]));
+        auto right = [&](const wstring& t, float edge) { text(t, sz, false, ink, {edge - textWidth(t, sz, false) - 1, ty, edge + 8, y + setRow}); };
+        const UINT32 cols[] = {0xff92bd, accent, 0xf5f5f5, 0x4fa3ff, 0x5fd38a}, tint = cols[ctlColor];
+        const float R = X1 - 20;
+        if (o.v && o.names == onNames) {
+            const int id = rowOpt(i); const float want = (float)*o.v;
+            if (!knob.count(id)) knob[id] = want;
+            float& p = knob[id];
+            if (std::abs(want - p) > .01f) { p += (want - p) * .35f; uiAnim = true; } else p = want;
+            D2D1_ROUNDED_RECT track = {{R - 62, mid - 14, R, mid + 14}, 14, 14};
+            b->SetColor(D2D1::ColorF(0xffffff, .35f)); rt->FillRoundedRectangle(track, b);
+            b->SetColor(D2D1::ColorF(tint, p)); rt->FillRoundedRectangle(track, b);
+            b->SetColor(D2D1::ColorF(0, .65f)); rt->DrawRoundedRectangle(track, b, 2);
+            D2D1_ELLIPSE dot = {{R - 48 + 34 * p, mid}, 10, 10};
+            b->SetColor(D2D1::ColorF(0xf4f4f4)); rt->FillEllipse(dot, b);
+            b->SetColor(D2D1::ColorF(0x000000)); rt->DrawEllipse(dot, b, 2);
+            right(onNames[*o.v], R - 82);
+        } else if (o.v && !o.names) {
+            const float L = R - 270, T = R - 90, x = L + (T - L) * (*o.v - o.lo) / std::max(1, o.hi - o.lo);
+            box({L, mid - 6, T, mid + 6}, 0xffffff, .35f); box({L, mid - 6, x, mid + 6}, tint, 1);
+            b->SetColor(D2D1::ColorF(0x000000)); rt->DrawRectangle({L, mid - 6, T, mid + 6}, b, 2);
+            box({x - 3, mid - 11, x + 3, mid + 11}, tint, 1);
+            b->SetColor(D2D1::ColorF(0x000000)); rt->DrawRectangle({x - 3, mid - 11, x + 3, mid + 11}, b, 2);
+            right(std::to_wstring(*o.v), R - 10);
+        } else if (choice) {
+            std::wstring count;
+            if (o.v) count = std::to_wstring(*o.v - o.lo + 1) + L" / " + std::to_wstring(o.hi - o.lo + 1) + L"     ";
+            const wstring tail = count + L"\u2039     \u203A";
+            right(tail, R); right(v, R - textWidth(tail, sz, false) - 28);
+        } else right(v, R);
+    }
+    if (rows > fit) {
+        const float h = fit * step;
+        box({X1 + 14, 180, X1 + 20, 180 + h}, 0xffffff, .15f);
+        box({X1 + 14, 180 + h * first / rows, X1 + 20, 180 + h * (first + fit) / rows}, 0xffffff, .65f);
+        text(std::to_wstring(item + 1) + L"  /  " + std::to_wstring(rows), 20, false, 0xcccccc, {X0, 190 + h, X0 + 200, 220 + h});
+    }
+    if (editCurve >= 0) text(L"D-pad or mouse moves the point.  LB / RB other point.  X preset.  B done.", 22, false, 0xf0f0f0, {60, 1032, W * .52f, 1072});
+    else if (stab != 6 || inRight) {
+        const Opt& o = opts[curOpt()];
+        const wchar_t* d = describe(o.key);
+        text(*d ? d : o.label, 22, false, 0xf0f0f0, {60, 1032, W * .52f, 1072});
+    } else text(L"Pick an animation to change its timing, style and curve.", 22, false, 0xf0f0f0, {60, 1032, W * .52f, 1072});
+    hintsRight(W, {{Btn::Menu, L"Hold to reset tab", holdP}, {Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}});
+}
 static void paint(RECT dirty) {
     RECT rc; GetClientRect(win, &rc);
     // Software target: artwork stays in system memory, not in VRAM.
@@ -909,7 +1056,7 @@ static void paint(RECT dirty) {
         const float px = -(1 - page) * 520;
         drawBlur(W, {0, 0, W, 1080});
         box({0, 0, W, 1080}, 0, .35f * page);
-        box({px, 0, px + 520, 1080}, 0x17131f, .9f);
+        panelBg(W, {px, 0, px + 520, 1080});
         text(L"MENU", 54, true, accent, {px + 48, 60, px + 500, 140});
         const wchar_t* names[] = {L"Resume", L"Settings", L"Update metadata", L"Add game", L"Scan games folder", L"Minimize", L"Exit launcher"};
         const wchar_t* marks[] = {L"\u25B6", L"\u2699", L"\u21BB", L"\u002B", L"\u2315", L"\u2014", L"\u21E5"};
@@ -917,7 +1064,7 @@ static void paint(RECT dirty) {
             float y = 220 + i * 76.f;
             if (i == item) {
                 ID2D1GradientStopCollection* st = 0; ID2D1LinearGradientBrush* gr = 0;
-                D2D1_GRADIENT_STOP stops[2] = {{0, D2D1::ColorF(1, 1, 1, 1)}, {1, D2D1::ColorF(1, 1, 1, .45f)}};
+                D2D1_GRADIENT_STOP stops[2] = {{0, D2D1::ColorF(pickColour(menuSel), 1)}, {1, D2D1::ColorF(pickColour(menuSel), .45f)}};
                 if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &st)) &&
                     SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({px + 32, 0}, {px + 488, 0}), st, &gr)))
                     rt->FillRectangle({px + 32, y, px + 488, y + 66}, gr);
@@ -1040,80 +1187,7 @@ static void paint(RECT dirty) {
         }
         hintsRight(W, {{Btn::B, L"Back", -1}});
     }
-    if (state == SETTINGS) {
-        box({0, 0, W, 1080}, 0x1c1c1c, .97f);
-        text(L"Settings", 36, true, 0xf5f5f5, {80, 30, W - 200, 90});
-        drawButton(rt, dw, Btn::LB, 80, 130);
-        for (int i = 0; i < 11; i++) {
-            float x = 140 + i * 155.f;
-            if (i == stab) box({x, 154, x + 170, 158}, accent, 1);
-            text(setTabs[i], 24, i == stab, i == stab ? accent : 0xbbbbbb, {x, 112, x + 190, 150});
-        }
-        drawButton(rt, dw, Btn::RB, 1840, 130);
-        const float X0 = stab == 6 ? 450.f : 80.f;
-        if (stab == 6) {
-            for (int i = 0; i < 5; i++) {
-                float y = 170 + i * 58.f;
-                box({80, y, 420, y + 52}, i == aSel ? accent : 0x000000, i == aSel ? (inRight ? .45f : 1.f) : .25f);
-                text(animList[i], 24, i == aSel, i == aSel && !inRight ? 0x141414 : 0xf5f5f5, {100, y + 10, 420, y + 50});
-            }
-            const int ids[] = {0, 1, 2, 3, 6}; int c = ids[aSel];
-            auto P = [&](float px, float py) { return D2D1::Point2F(550 + px * 640, 880 - py * 400); };
-            box({450, 400, 1290, 1000}, 0x000000, .45f);
-            box({550, 480, 1190, 880}, 0xffffff, .05f);
-            b->SetColor(D2D1::ColorF(accent));
-            D2D1_POINT_2F prev = P(0, 0);
-            for (int n = 1; n <= 48; n++) { D2D1_POINT_2F p = P(n / 48.f, ease(c, n / 48.f)); rt->DrawLine(prev, p, b, 5); prev = p; }
-            for (int i = 0; i < 2; i++) {
-                D2D1_POINT_2F p = P(curves[c][i * 2] / 100.f, curves[c][i * 2 + 1] / 100.f);
-                bool on = editCurve == c && point == i;
-                b->SetColor(D2D1::ColorF(0x999999)); rt->DrawLine(P((float)i, (float)i), p, b, 2);
-                b->SetColor(D2D1::ColorF(on ? 0xffffff : accent)); rt->FillEllipse({p, on ? 16.f : 12.f, on ? 16.f : 12.f}, b);
-            }
-            if (editCurve >= 0) text(L"D-pad moves   LB/RB other point   X preset   B done   mouse drags", 20, false, 0xdddddd, {470, 955, 1290, 995});
-        }
-        for (int i = 0; i < rowCount(); i++) {
-            const Opt& o = opts[rowOpt(i)];
-            float y = 170 + i * (optCount() > 17 ? 40.f : optCount() > 15 ? 48.f : 54.f);
-            bool on = i == item && (stab != 6 || inRight);
-            wstring preset = L"Custom";
-            if (!o.v && o.key && o.key[0] == L'q') for (int n = 0; n < 5; n++) if (std::equal(presetPts[n], presetPts[n] + 4, curves[o.key[1] - L'0'])) preset = presetLabel[n];
-            wstring v = !o.v && o.key && !wcscmp(o.key, L"tvar") ? L"<  " + faceName(tElem) + L"  >" : !o.v && o.key && o.key[0] == L'q' ? L"<  " + preset + L"  >" : !o.v && o.key && !wcscmp(o.key, L"tfont") ? L"<  " + (styles[tElem].font.empty() ? wstring(L"Same as main") : styles[tElem].font) + L"  >" : !o.v && o.key && o.key[0] == L'f' ? L"<  " + (fontAt < (int)fontList.size() ? fontList[fontAt] : fontName) + L"  >" : !o.v && o.key && o.key[0] == L'c' ? wstring(curveNames[o.key[1] - L'0']) + L" curve" : !o.v && o.key ? (editing && i == item ? wstring(draft.size(), L'*') + L"_" : keySaved(o.key)) : !o.v ? folderSetting() : o.names ? wstring(o.names[*o.v]) : std::to_wstring(*o.v);
-            box({X0, y, W - 80, y + (optCount() > 17 ? 38 : 46)}, on ? 0xffffff : 0x000000, on ? .14f : .25f);
-            if (on && slideSel) { b->SetColor(D2D1::ColorF(0xffffff)); rt->DrawRectangle({X0, y, W - 80, y + 46}, b, 2); }
-            text(o.label, 22, false, 0xf5f5f5, {X0 + 20, y + 9, X0 + 620, y + 46});
-            const UINT32 cols[] = {0xff92bd, accent, 0xf5f5f5, 0x4fa3ff, 0x5fd38a}, tint = cols[ctlColor];
-            auto pill = [&](D2D1_RECT_F r, float rr, UINT32 c, float alpha) { b->SetColor(D2D1::ColorF(c, alpha)); rt->FillRoundedRectangle({r, rr, rr}, b); };
-            auto right = [&](const wstring& t, float edge) { text(t, 22, false, 0xf5f5f5, {edge - textWidth(t, 22, false) - 1, y + 9, edge + 6, y + 46}); };
-            float R = W - 100;
-            if (o.v && o.names == onNames) {
-                int id = rowOpt(i);
-                float want = (float)*o.v;
-                if (!knob.count(id)) knob[id] = want;
-                float& p = knob[id];
-                if (std::abs(want - p) > .01f) { p += (want - p) * .35f; uiAnim = true; } else p = want;
-                D2D1_RECT_F track = {R - 72, y + 8, R, y + 38};
-                pill(track, 15, 0xffffff, .3f * (1 - p));
-                pill(track, 15, tint, p);
-                b->SetColor(D2D1::ColorF(0, .6f)); rt->DrawRoundedRectangle({track, 15, 15}, b, 2);
-                D2D1_ELLIPSE dot = {{R - 57 + 42 * p, y + 23}, 11, 11};
-                b->SetColor(D2D1::ColorF(0xeeeeee)); rt->FillEllipse(dot, b);
-                b->SetColor(D2D1::ColorF(0x000000)); rt->DrawEllipse(dot, b, 2);
-                right(onNames[*o.v], R - 86);
-            } else if (o.v && !o.names) {
-                float L = R - 420, T = R - 80, x = L + (T - L) * (*o.v - o.lo) / std::max(1, o.hi - o.lo);
-                b->SetColor(D2D1::ColorF(0xffffff, .3f)); rt->FillRectangle({L, y + 17, T, y + 29}, b);
-                b->SetColor(D2D1::ColorF(tint)); rt->FillRectangle({L, y + 17, x, y + 29}, b);
-                b->SetColor(D2D1::ColorF(0x000000)); rt->DrawRectangle({L, y + 17, T, y + 29}, b, 2);
-                b->SetColor(D2D1::ColorF(tint)); rt->FillRectangle({x - 4, y + 11, x + 4, y + 35}, b);
-                b->SetColor(D2D1::ColorF(0x141414)); rt->DrawRectangle({x - 4, y + 11, x + 4, y + 35}, b, 2);
-                right(std::to_wstring(*o.v), R);
-            } else right(o.v ? L"<  " + v + L"  >" : v, R);
-        }
-        hintsRight(W, {{Btn::Menu, L"Hold to reset tab", holdP}, {Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}});
-        text(slideSel ? L"Left / right: by 1.  Or type a number.  A / B done" : stab == 6 && !inRight ? L"Choose an animation, then press A or right" : L"Left / right steps.  A on a slider for fine control", 20, false, 0xbbbbbb, {80, 1031, 900, 1062});
-        
-    }
+    if (state == SETTINGS) settingsPage(W, b);
     fam = 4;
     if (state != LAUNCHING) {
         wchar_t day[40] = L""; GetDateFormatEx(LOCALE_NAME_INVARIANT, 0, 0, L"ddd, MMM d, yyyy", day, 40, 0);
@@ -1794,7 +1868,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         at = lp;
         if (editCurve >= 0 && (wp & MK_LBUTTON)) {
             RECT rc; GetClientRect(w, &rc); float k = rc.bottom / 1080.f, x = (short)LOWORD(lp) / k, y = (short)HIWORD(lp) / k;
-            float px = (x - 550) / 6.4f, py = (880 - y) / 4;
+            float px = (x - 550) / 6.4f, py = (900 - y) / 3.6f;
             int* c = curves[editCurve];
             point = std::hypot(px - c[2], py - c[3]) < std::hypot(px - c[0], py - c[1]);
             c[point * 2] = (int)px; c[point * 2 + 1] = (int)py; moveCurve(0, 0);
