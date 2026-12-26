@@ -2,14 +2,15 @@
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 static float volume(float delta) {
-    IMMDeviceEnumerator* en = 0; IMMDevice* dev = 0; IAudioEndpointVolume* v = 0; float level = 0;
-    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), 0, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&en)) &&
+    static IAudioEndpointVolume* v; IMMDeviceEnumerator* en = 0; IMMDevice* dev = 0; float level = 0;
+    if (!v && SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), 0, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&en)) &&
         SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eMultimedia, &dev)) &&
-        SUCCEEDED(dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, 0, (void**)&v))) {
+        SUCCEEDED(dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, 0, (void**)&v))) {}
+    if (v) {
         v->GetMasterVolumeLevelScalar(&level);
         if (delta) { level = std::max(0.f, std::min(1.f, level + delta)); v->SetMasterVolumeLevelScalar(level, 0); }
     }
-    drop(v); drop(dev); drop(en); return level;
+    drop(dev); drop(en); return level;
 }
 static void mediaKey(WORD vk) {
     INPUT in[2] = {}; in[0].type = in[1].type = INPUT_KEYBOARD; in[0].ki.wVk = in[1].ki.wVk = vk; in[1].ki.dwFlags = KEYEVENTF_KEYUP;
@@ -32,8 +33,12 @@ while (Get-Process -Id $parent -ErrorAction SilentlyContinue) {
     if ($s) {
       $t = $s.GetTimelineProperties(); $sec = $t.Position.TotalSeconds; if ($s.GetPlaybackInfo().PlaybackStatus -eq 'Playing') { $sec += ([DateTimeOffset]::Now - $t.LastUpdatedTime).TotalSeconds }; $pos = [int][Math]::Min($sec, $t.EndTime.TotalSeconds); $end = [int]$t.EndTime.TotalSeconds
       if (Test-Path "$dir\media.cmd") {
-        $d = [int](Get-Content "$dir\media.cmd"); Remove-Item "$dir\media.cmd"
-        $null = wait ($s.TryChangePlaybackPositionAsync([long]([Math]::Max(0, $pos + $d)) * 10000000)) ([bool])
+        $c = "$(Get-Content "$dir\media.cmd")"; Remove-Item "$dir\media.cmd"
+        if ($c -eq 'play') { $null = wait ($s.TryTogglePlayPauseAsync()) ([bool]); $c = '' }
+        elseif ($c -eq 'next') { $null = wait ($s.TrySkipNextAsync()) ([bool]); $c = '' }
+        elseif ($c -eq 'prev') { $null = wait ($s.TrySkipPreviousAsync()) ([bool]); $c = '' }
+        $d = [int]$c
+        if ($d) { $null = wait ($s.TryChangePlaybackPositionAsync([long]([Math]::Max(0, $pos + $d)) * 10000000)) ([bool]) }
       }
       if ($tick % 5 -eq 0) {
         $p = wait ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
@@ -80,7 +85,8 @@ static void mediaUpdate(bool open) {
     if (!busy && rt && !covers.count(950000) && !title.empty() && GetFileAttributesW((dir + L"\\media.img").c_str()) != INVALID_FILE_ATTRIBUTES)
         request(950000, dir + L"\\media.img", 480, 0);
 }
-static void mediaSeek(int seconds) {
+static void mediaCommand(const std::string& t) {
     HANDLE h = CreateFileW((data() + L"cache\\media.cmd").c_str(), GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0); DWORD n;
-    if (h != INVALID_HANDLE_VALUE) { std::string t = std::to_string(seconds); WriteFile(h, t.data(), (DWORD)t.size(), &n, 0); CloseHandle(h); }
+    if (h != INVALID_HANDLE_VALUE) { WriteFile(h, t.data(), (DWORD)t.size(), &n, 0); CloseHandle(h); }
 }
+static void mediaSeek(int seconds) { mediaCommand(std::to_string(seconds)); }
