@@ -1030,6 +1030,7 @@ static void finderClear() { query.clear(); sortBy = showOnly = platAt = 0; rebui
 static void go(State s);
 static void onTop(bool top);
 static HWND gameWnd;
+static bool fromDesktop;                     // overlay opened while the game was minimized
 static HANDLE frozen;
 static void thaw() {
     typedef LONG(NTAPI* Fn)(HANDLE);
@@ -1069,6 +1070,7 @@ static void openOverlay() {                  // one small screenshot is all it k
     const bool shell = !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd");
     if (front && front != win && !shell) gameWnd = front;        // games may recreate their window
     else if (!IsWindow(gameWnd)) gameWnd = 0;
+    fromDesktop = gameWnd && IsIconic(gameWnd);
     const int sw = ultraLight ? 96 : 192, sh = sw * 9 / 16;
     shot.assign(sw * sh * 4, 0);
     BITMAPINFO bi{}; bi.bmiHeader = {sizeof(BITMAPINFOHEADER), sw, -sh, 1, 32, BI_RGB};
@@ -1101,6 +1103,22 @@ static void openOverlay() {                  // one small screenshot is all it k
     takeFocus(win); freeze(gameWnd);
     
 }
+static void claimScreen() {
+    ITaskbarList2* bar = 0;
+    SetWindowPos(win, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    takeFocus(win);
+    if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, 0, CLSCTX_INPROC_SERVER, IID_ITaskbarList2, (void**)&bar))) {
+        if (SUCCEEDED(bar->HrInit())) bar->MarkFullscreenWindow(win, TRUE);
+        bar->Release();
+    }
+}
+static void menuAct(int act);
+// Closing is not "Resume": from the desktop it goes back to the desktop.
+static void dismissOverlay() {
+    if (!fromDesktop) { menuAct(0); return; }
+    thaw(); state = PLAYING; onTop(false); drop(shotBmp); shot.clear();
+    ShowWindow(win, SW_MINIMIZE); freeArt();
+}
 static void menuAct(int act) {
     thaw();
     if (state == INGAME && (act == 0 || act == 9) && gameWnd && IsIconic(gameWnd)) {
@@ -1113,7 +1131,7 @@ static void menuAct(int act) {
     else if (act == 4) { go(BROWSE); scanFolder(); }
     else if (act == 5) { if (state == INGAME) { ShowWindow(gameWnd, SW_MINIMIZE); state = PLAYING; onTop(false); } else go(BROWSE); ShowWindow(win, SW_MINIMIZE); }
     else if (act == 6) DestroyWindow(win);
-    else if (act == 7) { drop(shotBmp); shot.clear(); go(BROWSE); }
+    else if (act == 7) { drop(shotBmp); shot.clear(); go(BROWSE); claimScreen(); }
     else if (act == 8) {
         const std::vector<WORD> k[] = {{VK_CONTROL, VK_SHIFT, 'O'}, {VK_CONTROL, VK_SHIFT, VK_F12}, {VK_F12}, {VK_SCROLL}};
         std::vector<INPUT> in(k[osdKey].size() * 2);
@@ -1901,7 +1919,8 @@ static void nav(int dx, int dy) {
     else if (dy) { item = (item + dy + optCount()) % optCount(); redraw(); }
     else adjust(dx);
 }
-static void show() { go(BROWSE); moved = 0; ShowWindow(win, SW_RESTORE); SetForegroundWindow(win); }
+static void claimScreen();
+static void show() { go(BROWSE); moved = 0; ShowWindow(win, SW_RESTORE); claimScreen(); }
 static void play() {
     const Game& g = games[sel];
     SHELLEXECUTEINFOW s{sizeof s};
@@ -1998,7 +2017,7 @@ static void confirm() {
     }
     
 }
-static void back() { if (state == INGAME) menuAct(0); else if ((state == SEARCH || state == FILTER) && games.empty()) { finderClear(); go(BROWSE); } else if (slideSel) { slideSel = false; redraw(); } else if (state == SETTINGS && inRight && editCurve < 0 && !editing) { inRight = 0; redraw(); } else if (state == UPDATE) { if (pickGames) { pickGames = 0; item = 6; redraw(); } else go(MENU); } else if (editCurve >= 0) { editCurve = -1; redraw(); } else if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
+static void back() { if (state == INGAME) dismissOverlay(); else if ((state == SEARCH || state == FILTER) && games.empty()) { finderClear(); go(BROWSE); } else if (slideSel) { slideSel = false; redraw(); } else if (state == SETTINGS && inRight && editCurve < 0 && !editing) { inRight = 0; redraw(); } else if (state == UPDATE) { if (pickGames) { pickGames = 0; item = 6; redraw(); } else go(MENU); } else if (editCurve >= 0) { editCurve = -1; redraw(); } else if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
 // The launching screen stays until another window fills the screen.
 static void watchLaunch() {
     ULONGLONG now = GetTickCount64();
@@ -2052,7 +2071,7 @@ static void poll() {
         const bool press = now_b && !was && GetTickCount64() - at > 350; was = now_b;
         if (press && state != LAUNCHING && !editing) {
             at = GetTickCount64();
-            if (state == INGAME) menuAct(0);
+            if (state == INGAME) dismissOverlay();
             else if (state == PLAYING || IsIconic(win) || GetForegroundWindow() != win) openOverlay();
             else go(state == MENU ? BROWSE : MENU);
             return;
