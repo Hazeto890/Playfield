@@ -68,9 +68,9 @@ static void mediaUpdate(bool open) {
         if (h != INVALID_HANDLE_VALUE) { WriteFile(h, mediaScript, (DWORD)strlen(mediaScript), &n, 0); CloseHandle(h); }
         DeleteFileW((dir + L"\\media.txt").c_str()); DeleteFileW((dir + L"\\media.cmd").c_str());   // never replay an old command DeleteFileW((dir + L"\\media.img").c_str());
         wstring args = L"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + dir + L"\\media.ps1\" \"" + dir + L"\" " + std::to_wstring(GetCurrentProcessId());
-        SHELLEXECUTEINFOW e{sizeof e};
-        e.fMask = SEE_MASK_NOCLOSEPROCESS; e.lpFile = L"powershell.exe"; e.lpParameters = args.c_str(); e.nShow = SW_HIDE;
-        if (ShellExecuteExW(&e)) mediaProc = e.hProcess;
+        wstring cmd = L"powershell.exe " + args;
+        STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{};
+        if (CreateProcessW(0, &cmd[0], 0, 0, FALSE, CREATE_NO_WINDOW, 0, 0, &si, &pi)) { CloseHandle(pi.hThread); mediaProc = pi.hProcess; }
     }
     static ULONGLONG at; if (GetTickCount64() - at < 500) return;
     at = GetTickCount64();

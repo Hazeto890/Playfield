@@ -117,6 +117,7 @@ static int btnH = 72, bThick = 4, bGlow = 5, bSel, hintPad = 34, hintMask[5] = {
 static float holdP;
 static int menuX, menuY, tabStyle, tabColor, arrows = 1, counter = 1, cdMs = 300, chMs = 300, ldMs = 280, lhMs = 280, coverD, coverH;
 static float transC;
+static int ultraLight, pauseGame;
 static int clockYear = 1, clockRight, statAero = 1;
 static int marL = 80, marR = 80, marB = 160, mirGap = 6, osdKey;
 static const wchar_t* osdNames[] = {L"Ctrl+Shift+O", L"Ctrl+Shift+F12", L"F12", L"Scroll Lock"};
@@ -469,7 +470,7 @@ static const Opt opts[] = {
     {L"Menu title side position",L"menux",&menuX,-40,200,4,0,0}, {L"Menu title height",L"menuy",&menuY,-40,100,4,0,0},
     {L"Settings text size",L"settext",&setText,16,34,1,0,0}, {L"Settings row height",L"setrow",&setRow,36,80,2,0,0},
     {L"Settings row gap",L"setgap",&setGap,0,20,1,0,0}, {L"Settings selector colour",L"setsel",&setSel,0,4,1,0,pickNames}, {L"Main menu selector colour",L"menusel",&menuSel,0,4,1,0,pickNames},
-    {L"Show year",L"clockyear",&clockYear,0,1,1,0,onNames}, {L"Time right of the date",L"clockright",&clockRight,0,1,1,0,onNames}, {L"Clock side position",L"clockx",&clockX,-300,40,4,0,0}, {L"Clock height",L"clocky",&clockY,-30,120,4,0,0}, {L"Clock spacing",L"clockpad",&clockPad,4,80,2,0,0}, {L"Clock separators",L"clocksep",&clockSep,0,1,1,0,onNames},
+    {L"Ultra light overlay",L"ultralight",&ultraLight,0,1,1,0,onNames}, {L"Pause game while overlay is open",L"pausegame",&pauseGame,0,1,1,0,onNames}, {L"Show year",L"clockyear",&clockYear,0,1,1,0,onNames}, {L"Time right of the date",L"clockright",&clockRight,0,1,1,0,onNames}, {L"Clock side position",L"clockx",&clockX,-300,40,4,0,0}, {L"Clock height",L"clocky",&clockY,-30,120,4,0,0}, {L"Clock spacing",L"clockpad",&clockPad,4,80,2,0,0}, {L"Clock separators",L"clocksep",&clockSep,0,1,1,0,onNames},
     {L"Player aero",L"playeraero",&playerAero,0,1,1,0,onNames}, {L"Player side position",L"playerx",&playerX,-500,300,10,0,0}, {L"Player height",L"playery",&playerY,-100,100,5,0,0}, {L"Player size %",L"playersize",&playerSize,60,115,5,0,0},
     {L"Toggle and slider colour",L"ctlcolor",&ctlColor,0,4,1,0,ctlNames}, {L"Hide mouse on controller",L"hidemouse",&hideMouse,0,1,1,0,onNames},
     {L"SteamGridDB key (A to type)",L"sgdb:key",0,0,0,0,0,0},
@@ -557,7 +558,7 @@ struct Group { int tab; const wchar_t *name, *keys; };   // "#Text" is a section
 static const Group groups[] = {
     {0, L"Library", L"#Games @folder hidemouse #Online keys sgdb:key igdb:id igdb:secret"},
     {0, L"Clock", L"clockyear clockright clockx clocky clockpad clocksep"},
-    {0, L"In-game overlay", L"osdkey"},
+    {0, L"In-game overlay", L"ultralight pausegame osdkey"},
     {1, L"Layout", L"#Covers columns spacing corner tallratio #Wide cover horizontal wideratio hideleft #List leftlock loop marginl marginr marginb"},
     {1, L"Fonts", L"#Main font #Per text style telem tfont tvar tsize tshadow talpha"},
     {1, L"Selection", L"#Ring selcolor thickness selgap #Glow glow glowdir glowdist"},
@@ -1026,6 +1027,20 @@ static void finderClear() { query.clear(); sortBy = showOnly = platAt = 0; rebui
 static void go(State s);
 static void onTop(bool top);
 static HWND gameWnd;
+static HANDLE frozen;
+static void thaw() {
+    typedef LONG(NTAPI* Fn)(HANDLE);
+    if (!frozen) return;
+    ((Fn)(void*)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtResumeProcess"))(frozen);
+    CloseHandle(frozen); frozen = 0;
+}
+static void freeze(HWND w) {                  // a paused game cannot read the controller
+    typedef LONG(NTAPI* Fn)(HANDLE);
+    DWORD pid = 0; GetWindowThreadProcessId(w, &pid);
+    if (!pauseGame || !w || !pid || pid == GetCurrentProcessId()) return;
+    frozen = OpenProcess(0x0800, FALSE, pid);
+    if (frozen) ((Fn)(void*)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSuspendProcess"))(frozen);
+}
 static std::vector<BYTE> shot;
 static ID2D1Bitmap* shotBmp;
 struct MenuItem { const wchar_t *label, *mark; int act; };
@@ -1045,27 +1060,34 @@ static void backToGame() {
     mediaTitle.clear(); state = PLAYING; onTop(false); drop(shotBmp); shot.clear();
     ShowWindow(win, SW_MINIMIZE); freeArt(); takeFocus(gameWnd);
 }
-static void openOverlay() {                    // one tiny screenshot is all it keeps
-    shot.assign(192 * 108 * 4, 0);
-    BITMAPINFO bi{}; bi.bmiHeader = {sizeof(BITMAPINFOHEADER), 192, -108, 1, 32, BI_RGB};
+static void openOverlay() {                  // one small screenshot is all it keeps
+    HWND front = GetForegroundWindow(); wchar_t cls[32] = L"";
+    if (front) GetClassNameW(front, cls, 32);
+    const bool shell = !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd");
+    if (front && front != win && !shell) gameWnd = front;        // games may recreate their window
+    else if (!IsWindow(gameWnd)) gameWnd = 0;
+    const int sw = ultraLight ? 96 : 192, sh = sw * 9 / 16;
+    shot.assign(sw * sh * 4, 0);
+    BITMAPINFO bi{}; bi.bmiHeader = {sizeof(BITMAPINFOHEADER), sw, -sh, 1, 32, BI_RGB};
     void* bits = 0; HDC sc = GetDC(0), mem = CreateCompatibleDC(sc);
     HBITMAP bm = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, 0, 0);
     HGDIOBJ old = SelectObject(mem, bm); SetStretchBltMode(mem, HALFTONE);
-    StretchBlt(mem, 0, 0, 192, 108, sc, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SRCCOPY);
+    StretchBlt(mem, 0, 0, sw, sh, sc, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SRCCOPY);
     GdiFlush(); if (bits) memcpy(shot.data(), bits, shot.size());
     for (int pass = 0; pass < 6; pass++) {
         const std::vector<BYTE> src = shot; const bool across = pass % 2 == 0;
-        for (int y = 0; y < 108; y++) for (int x = 0; x < 192; x++) for (int c = 0; c < 3; c++) {
+        for (int y = 0; y < sh; y++) for (int x = 0; x < sw; x++) for (int c = 0; c < 3; c++) {
             int sum = 0;
             for (int q = -3; q <= 3; q++)
-                sum += src[((across ? y : std::max(0, std::min(107, y + q))) * 192 + (across ? std::max(0, std::min(191, x + q)) : x)) * 4 + c];
-            shot[(y * 192 + x) * 4 + c] = (BYTE)(sum / 7);
+                sum += src[((across ? y : std::max(0, std::min(sh - 1, y + q))) * sw + (across ? std::max(0, std::min(sw - 1, x + q)) : x)) * 4 + c];
+            shot[(y * sw + x) * 4 + c] = (BYTE)(sum / 7);
         }
     }
     SelectObject(mem, old); DeleteObject(bm); DeleteDC(mem); ReleaseDC(0, sc);
-    go(INGAME); ShowWindow(win, SW_RESTORE); onTop(true); takeFocus(win);
+    go(INGAME); ShowWindow(win, SW_RESTORE); onTop(true); takeFocus(win); freeze(gameWnd);
 }
 static void menuAct(int act) {
+    thaw();
     if (act == 0) { if (state == INGAME || IsWindow(gameWnd)) { ShowWindow(gameWnd, IsIconic(gameWnd) ? SW_RESTORE : SW_SHOW); backToGame(); } }
     else if (act == 1) go(SETTINGS);
     else if (act == 2) { pickGames = 0; go(UPDATE); }
@@ -1077,8 +1099,9 @@ static void menuAct(int act) {
     else if (act == 8) {
         const std::vector<WORD> k[] = {{VK_CONTROL, VK_SHIFT, 'O'}, {VK_CONTROL, VK_SHIFT, VK_F12}, {VK_F12}, {VK_SCROLL}};
         std::vector<INPUT> in(k[osdKey].size() * 2);
-        for (size_t i = 0; i < in.size(); i++) { const bool up = i >= k[osdKey].size(); in[i].type = INPUT_KEYBOARD; in[i].ki.wVk = k[osdKey][up ? in.size() - 1 - i : i]; if (up) in[i].ki.dwFlags = KEYEVENTF_KEYUP; }
-        SendInput((UINT)in.size(), in.data(), sizeof(INPUT));
+        for (size_t i = 0; i < in.size(); i++) { const bool up = i >= k[osdKey].size(); in[i].type = INPUT_KEYBOARD; in[i].ki.wVk = k[osdKey][up ? in.size() - 1 - i : i]; in[i].ki.wScan = (WORD)MapVirtualKeyW(in[i].ki.wVk, MAPVK_VK_TO_VSC); if (up) in[i].ki.dwFlags = KEYEVENTF_KEYUP; }
+        const UINT half = (UINT)in.size() / 2;
+        SendInput(half, in.data(), sizeof(INPUT)); Sleep(90); SendInput(half, in.data() + half, sizeof(INPUT));
     } else if (act == 9) { PostMessageW(gameWnd, WM_CLOSE, 0, 0); backToGame(); }
 }
 static void paint(RECT dirty) {
@@ -1100,7 +1123,7 @@ static void paint(RECT dirty) {
     rt->CreateSolidColorBrush(D2D1::ColorF(0, .5f), &b);
     auto box = [&](D2D1_RECT_F r, UINT32 rgb, float a) { b->SetColor(D2D1::ColorF(rgb, a)); rt->FillRectangle(r, b); };
     SYSTEMTIME t; GetLocalTime(&t); wchar_t clock[8]; wsprintfW(clock, L"%02d:%02d", t.wHour, t.wMinute);
-    if (state == INGAME) {}
+    if (state == INGAME || state == MENU) {}
     else if (games.empty()) text(L"No library.tsv found. Run export.ps1 in Playnite.", 32, false, 0xf5f5f5, {80, 80, W, 200});
     else {
         const Game& g = games[sel];
@@ -1270,10 +1293,10 @@ static void paint(RECT dirty) {
     if (state == MENU || state == INGAME) {
         const float px = -(1 - page) * 520;
         if (state == INGAME) {
-            if (!shotBmp && !shot.empty()) rt->CreateBitmap(D2D1::SizeU(192, 108), shot.data(), 768, D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)), &shotBmp);
+            if (!shotBmp && !shot.empty()) rt->CreateBitmap(D2D1::SizeU(shot.size() == 96 * 54 * 4 ? 96 : 192, shot.size() == 96 * 54 * 4 ? 54 : 108), shot.data(), shot.size() == 96 * 54 * 4 ? 384 : 768, D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)), &shotBmp);
             if (shotBmp) rt->DrawBitmap(shotBmp, D2D1::RectF(0, 0, W, 1080));
         } else drawBlur(W, {0, 0, W, 1080});
-        box({0, 0, W, 1080}, 0, .35f * page);
+        box({0, 0, W, 1080}, 0, .35f);
         panelBg(W, {px, 0, px + 520, 1080});
         fam = 8; text(L"MENU", 54, true, accent, {px + 48 + menuX, 60.f + menuY, px + 700 + menuX, 150.f + menuY}); fam = 0;
         const auto items = menuItems(); const int nm = (int)items.size();
@@ -1292,7 +1315,8 @@ static void paint(RECT dirty) {
             text(items[i].label, 28, false, ink, {px + 112, y + 14, px + 488, y + 62});
         }
         const UINT32 sc = pickColour(menuSel);
-        const float mx = 520 + (W - 520) / 2 + (1 - page) * 60;
+        const float mx = 520 + (W - 520) / 2;
+        if (!(state == INGAME && ultraLight)) {       // no player in the light overlay
         const float sc_ = playerSize / 100.f;
         const D2D1_ROUNDED_RECT card_ = {{mx + playerX - 330 * sc_, 540 + playerY - 420 * sc_, mx + playerX + 330 * sc_, 540 + playerY + 420 * sc_}, 28, 28};
         if (playerAero) aeroFill(W, card_, -35, false); else { b->SetColor(D2D1::ColorF(0x101014, .85f)); rt->FillRoundedRectangle(card_, b); }
@@ -1325,6 +1349,7 @@ static void paint(RECT dirty) {
         b->SetColor(D2D1::ColorF(0)); rt->DrawRectangle({hx - 3, 889, hx + 3, 911}, b, 2);
         text(std::to_wstring((int)(v * 100 + .5f)), 22, false, 0xf5f5f5, {T + 24, 886, T + 90, 920});
         rt->SetTransform(flat);
+        }
         hintsRight(W, {{Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}});
     }
     if (state == OPTIONS && !games.empty()) {
@@ -2000,13 +2025,14 @@ static void poll() {
         };
         if (state == DETAILS || state == BROWSE) { run(trans, det ? ldMs : lhMs); run(transC, det ? cdMs : chMs); }
     }
-    mediaUpdate((state == MENU || state == INGAME) && page >= 1);     // start it after the slide
+    mediaUpdate((state == MENU || (state == INGAME && !ultraLight)) && page >= 1);     // start it after the slide
         if (state == LAUNCHING) { watchLaunch(); redraw(); }
-    if (state == PLAYING) {                       // only listen for the Xbox button
-        static bool was; struct { XINPUT_STATE x; DWORD spare; } p{};
-        const bool now_b = !getPad(0, &p.x) && (p.x.Gamepad.wButtons & 0x0400);
-        if (now_b && !was && IsWindow(gameWnd)) openOverlay();
-        was = now_b; return;
+    if (state != LAUNCHING && (state == PLAYING || IsIconic(win) || GetForegroundWindow() != win)) {
+        static bool was; bool now_b = false;
+        for (DWORD i = 0; i < 4; i++) { struct { XINPUT_STATE x; DWORD spare; } p{}; if (!getPad(i, &p.x) && (p.x.Gamepad.wButtons & 0x0400)) now_b = true; }
+        const bool press = now_b && !was; was = now_b;
+        if (press) { if (state == INGAME) menuAct(0); else openOverlay(); return; }
+        if (state == PLAYING) return;
     }
     if (IsIconic(win)) return;
     if (!games.empty()) {
@@ -2082,8 +2108,10 @@ static void poll() {
         titleT = lgMs ? std::min(1.f, titleT + dt / lgMs) : 1;
         if (whole && now - fullAt >= 30) {
             float step = (float)std::min<ULONGLONG>(50, now - fullAt); fullAt = now;
+            const bool panelOnly = (state == MENU || state == INGAME) && fade >= 1 && page < 1;
             fade = bgMs ? std::min(1.f, fade + step / bgMs) : 1; page = mnMs ? std::min(1.f, page + step / mnMs) : 1;
-            redraw();
+            if (panelOnly && page < 1) { RECT side{0, 0, (LONG)(540 * k), rc.bottom}; InvalidateRect(win, &side, FALSE); }
+            else redraw();
         } else if (row && state == BROWSE) {
             float top = 920 - ((W - marL - marR + spacing) / columns - spacing) * tallRatio[tallAR] - 30;
             if (titleT < 1) top = std::min(top, top - 340);
@@ -2191,6 +2219,9 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         } else if (wp >= 32) draft += (wchar_t)wp;
         redraw(); return 0;
     case WM_MOUSEWHEEL: if (state == SCRAPE) scrollArt((short)HIWORD(wp) > 0 ? -1 : 1); return 0;
+    case WM_ACTIVATE:
+        if (state == PLAYING && LOWORD(wp) != WA_INACTIVE && !HIWORD(wp)) { go(BROWSE); moved = 0; }
+        break;
     case WM_DROPFILES: {
         wchar_t p[MAX_PATH];
         if (DragQueryFileW((HDROP)wp, 0, p, MAX_PATH)) {
