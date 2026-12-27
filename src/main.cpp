@@ -117,7 +117,10 @@ static int btnH = 72, bThick = 4, bGlow = 5, bSel, hintPad = 34, hintMask[5] = {
 static float holdP;
 static int menuX, menuY, tabStyle, tabColor, arrows = 1, counter = 1, cdMs = 300, chMs = 300, ldMs = 280, lhMs = 280, coverD, coverH;
 static float transC;
-static int ultraLight, pauseGame;
+static int ultraLight, pauseGame, overlayPlayer;
+static bool mediaLight;
+static const wchar_t* holdNames[] = {L"Keep running", L"Pause", L"Minimize behind overlay"};
+static const wchar_t* playerNames[] = {L"Full", L"Light", L"Off"};
 static int clockYear = 1, clockRight, statAero = 1;
 static int marL = 80, marR = 80, marB = 160, mirGap = 6, osdKey;
 static const wchar_t* osdNames[] = {L"Ctrl+Shift+O", L"Ctrl+Shift+F12", L"F12", L"Scroll Lock"};
@@ -470,7 +473,7 @@ static const Opt opts[] = {
     {L"Menu title side position",L"menux",&menuX,-40,200,4,0,0}, {L"Menu title height",L"menuy",&menuY,-40,100,4,0,0},
     {L"Settings text size",L"settext",&setText,16,34,1,0,0}, {L"Settings row height",L"setrow",&setRow,36,80,2,0,0},
     {L"Settings row gap",L"setgap",&setGap,0,20,1,0,0}, {L"Settings selector colour",L"setsel",&setSel,0,4,1,0,pickNames}, {L"Main menu selector colour",L"menusel",&menuSel,0,4,1,0,pickNames},
-    {L"Ultra light overlay",L"ultralight",&ultraLight,0,1,1,0,onNames}, {L"Pause game while overlay is open",L"pausegame",&pauseGame,0,1,1,0,onNames}, {L"Show year",L"clockyear",&clockYear,0,1,1,0,onNames}, {L"Time right of the date",L"clockright",&clockRight,0,1,1,0,onNames}, {L"Clock side position",L"clockx",&clockX,-300,40,4,0,0}, {L"Clock height",L"clocky",&clockY,-30,120,4,0,0}, {L"Clock spacing",L"clockpad",&clockPad,4,80,2,0,0}, {L"Clock separators",L"clocksep",&clockSep,0,1,1,0,onNames},
+    {L"Ultra light overlay",L"ultralight",&ultraLight,0,1,1,0,onNames}, {L"Game while overlay is open",L"pausegame",&pauseGame,0,2,1,0,holdNames}, {L"Overlay player",L"overlayplayer",&overlayPlayer,0,2,1,0,playerNames}, {L"Show year",L"clockyear",&clockYear,0,1,1,0,onNames}, {L"Time right of the date",L"clockright",&clockRight,0,1,1,0,onNames}, {L"Clock side position",L"clockx",&clockX,-300,40,4,0,0}, {L"Clock height",L"clocky",&clockY,-30,120,4,0,0}, {L"Clock spacing",L"clockpad",&clockPad,4,80,2,0,0}, {L"Clock separators",L"clocksep",&clockSep,0,1,1,0,onNames},
     {L"Player aero",L"playeraero",&playerAero,0,1,1,0,onNames}, {L"Player side position",L"playerx",&playerX,-500,300,10,0,0}, {L"Player height",L"playery",&playerY,-100,100,5,0,0}, {L"Player size %",L"playersize",&playerSize,60,115,5,0,0},
     {L"Toggle and slider colour",L"ctlcolor",&ctlColor,0,4,1,0,ctlNames}, {L"Hide mouse on controller",L"hidemouse",&hideMouse,0,1,1,0,onNames},
     {L"SteamGridDB key (A to type)",L"sgdb:key",0,0,0,0,0,0},
@@ -558,7 +561,7 @@ struct Group { int tab; const wchar_t *name, *keys; };   // "#Text" is a section
 static const Group groups[] = {
     {0, L"Library", L"#Games @folder hidemouse #Online keys sgdb:key igdb:id igdb:secret"},
     {0, L"Clock", L"clockyear clockright clockx clocky clockpad clocksep"},
-    {0, L"In-game overlay", L"ultralight pausegame osdkey"},
+    {0, L"In-game overlay", L"ultralight pausegame overlayplayer osdkey"},
     {1, L"Layout", L"#Covers columns spacing corner tallratio #Wide cover horizontal wideratio hideleft #List leftlock loop marginl marginr marginb"},
     {1, L"Fonts", L"#Main font #Per text style telem tfont tvar tsize tshadow talpha"},
     {1, L"Selection", L"#Ring selcolor thickness selgap #Glow glow glowdir glowdist"},
@@ -1037,7 +1040,7 @@ static void thaw() {
 static void freeze(HWND w) {                  // a paused game cannot read the controller
     typedef LONG(NTAPI* Fn)(HANDLE);
     DWORD pid = 0; GetWindowThreadProcessId(w, &pid);
-    if (!pauseGame || !w || !pid || pid == GetCurrentProcessId()) return;
+    if (frozen || pauseGame != 1 || !w || !pid || pid == GetCurrentProcessId()) return;
     frozen = OpenProcess(0x0800, FALSE, pid);
     if (frozen) ((Fn)(void*)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSuspendProcess"))(frozen);
 }
@@ -1085,9 +1088,13 @@ static void openOverlay() {                  // one small screenshot is all it k
     }
     SelectObject(mem, old); DeleteObject(bm); DeleteDC(mem); ReleaseDC(0, sc);
     go(INGAME); ShowWindow(win, SW_RESTORE); onTop(true); takeFocus(win); freeze(gameWnd);
+    if (pauseGame == 2 && gameWnd) { UpdateWindow(win); DwmFlush(); ShowWindowAsync(gameWnd, SW_SHOWMINNOACTIVE); }   // cover first, then minimize
 }
 static void menuAct(int act) {
     thaw();
+    if (state == INGAME && (act == 0 || act == 9) && gameWnd && IsIconic(gameWnd)) {
+        ShowWindow(gameWnd, SW_RESTORE); Sleep(450);      // we stay on top until the game has redrawn
+    }
     if (act == 0) { if (state == INGAME || IsWindow(gameWnd)) { ShowWindow(gameWnd, IsIconic(gameWnd) ? SW_RESTORE : SW_SHOW); backToGame(); } }
     else if (act == 1) go(SETTINGS);
     else if (act == 2) { pickGames = 0; go(UPDATE); }
@@ -1316,14 +1323,15 @@ static void paint(RECT dirty) {
         }
         const UINT32 sc = pickColour(menuSel);
         const float mx = 520 + (W - 520) / 2;
-        if (!(state == INGAME && ultraLight)) {       // no player in the light overlay
+        mediaLight = state == INGAME && (ultraLight || overlayPlayer == 1);
+        if (!(state == INGAME && overlayPlayer == 2)) {       // no player in the light overlay
         const float sc_ = playerSize / 100.f;
         const D2D1_ROUNDED_RECT card_ = {{mx + playerX - 330 * sc_, 540 + playerY - 420 * sc_, mx + playerX + 330 * sc_, 540 + playerY + 420 * sc_}, 28, 28};
-        if (playerAero) aeroFill(W, card_, -35, false); else { b->SetColor(D2D1::ColorF(0x101014, .85f)); rt->FillRoundedRectangle(card_, b); }
+        if (playerAero && !mediaLight) aeroFill(W, card_, -35, false); else { b->SetColor(D2D1::ColorF(0x101014, .85f)); rt->FillRoundedRectangle(card_, b); }
         D2D1_MATRIX_3X2_F flat; rt->GetTransform(&flat);
         rt->SetTransform(D2D1::Matrix3x2F::Scale(sc_, sc_, {mx, 540}) * D2D1::Matrix3x2F::Translation((float)playerX, (float)playerY) * flat);
         auto art = covers.find(950000);
-        if (art != covers.end() && art->second) {
+        if (!mediaLight && art != covers.end() && art->second) {
             D2D1_SIZE_F z = art->second->GetSize(); const float k_ = std::min(420 / z.width, 420 / z.height);
             rt->DrawBitmap(art->second, D2D1::RectF(mx - z.width * k_ / 2, 370 - z.height * k_ / 2, mx + z.width * k_ / 2, 370 + z.height * k_ / 2), page);
         }
@@ -2025,13 +2033,19 @@ static void poll() {
         };
         if (state == DETAILS || state == BROWSE) { run(trans, det ? ldMs : lhMs); run(transC, det ? cdMs : chMs); }
     }
-    mediaUpdate((state == MENU || (state == INGAME && !ultraLight)) && page >= 1);     // start it after the slide
+    mediaUpdate((state == MENU || (state == INGAME && overlayPlayer != 2)) && page >= 1);     // start it after the slide
         if (state == LAUNCHING) { watchLaunch(); redraw(); }
-    if (state != LAUNCHING && (state == PLAYING || IsIconic(win) || GetForegroundWindow() != win)) {
-        static bool was; bool now_b = false;
+    {
+        static bool was; static ULONGLONG at; bool now_b = false;
         for (DWORD i = 0; i < 4; i++) { struct { XINPUT_STATE x; DWORD spare; } p{}; if (!getPad(i, &p.x) && (p.x.Gamepad.wButtons & 0x0400)) now_b = true; }
-        const bool press = now_b && !was; was = now_b;
-        if (press) { if (state == INGAME) menuAct(0); else openOverlay(); return; }
+        const bool press = now_b && !was && GetTickCount64() - at > 350; was = now_b;
+        if (press && state != LAUNCHING && !editing) {
+            at = GetTickCount64();
+            if (state == INGAME) menuAct(0);
+            else if (state == PLAYING || IsIconic(win) || GetForegroundWindow() != win) openOverlay();
+            else go(state == MENU ? BROWSE : MENU);
+            return;
+        }
         if (state == PLAYING) return;
     }
     if (IsIconic(win)) return;
@@ -2106,7 +2120,7 @@ static void poll() {
         gp = growMs ? std::min(1.f, gp + dt / growMs) : 1;
         sp = shrinkMs ? std::min(1.f, sp + dt / shrinkMs) : 1;
         titleT = lgMs ? std::min(1.f, titleT + dt / lgMs) : 1;
-        if (whole && now - fullAt >= 30) {
+        if (whole && now - fullAt >= ((state == MENU || state == INGAME) && fade >= 1 ? 0u : 30u)) {
             float step = (float)std::min<ULONGLONG>(50, now - fullAt); fullAt = now;
             const bool panelOnly = (state == MENU || state == INGAME) && fade >= 1 && page < 1;
             fade = bgMs ? std::min(1.f, fade + step / bgMs) : 1; page = mnMs ? std::min(1.f, page + step / mnMs) : 1;
@@ -2168,7 +2182,7 @@ static void poll() {
     
     if ((down & XINPUT_GAMEPAD_START) && !games.empty() && (state == BROWSE || state == DETAILS || state == OPTIONS))
         go(state == OPTIONS ? BROWSE : OPTIONS);
-    if ((down & 0x0400) && !editing) { if (state == INGAME) menuAct(0); else go(state == MENU ? BROWSE : MENU); }
+    
 }
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
@@ -2287,6 +2301,7 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int) {
     win = CreateWindowExW(WS_EX_ACCEPTFILES, L"MdbLauncher", L"Launcher", WS_POPUP | WS_VISIBLE, 0, 0,
         GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), 0, 0, h, 0);
     MSG msg;
+    { const BOOL off = TRUE; DwmSetWindowAttribute(win, 3, &off, sizeof off); }
     for (;;) {
         while (PeekMessageW(&msg, 0, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) return 0;

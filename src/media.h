@@ -82,7 +82,7 @@ static void mediaUpdate(bool open) {
     wstring title = all.substr(0, a), artist = all.substr(a + 1, b - a - 1);
     int p_ = mediaPos, e_ = mediaEnd; swscanf(all.c_str() + b + 1, L"%d %d", &mediaPos, &mediaEnd); if (p_ != mediaPos || e_ != mediaEnd) redraw();
     if (title != mediaTitle || artist != mediaArtist) { mediaTitle = title; mediaArtist = artist; drop(covers[950000]); covers.erase(950000); redraw(); }
-    if (!busy && rt && !covers.count(950000) && !title.empty() && GetFileAttributesW((dir + L"\\media.img").c_str()) != INVALID_FILE_ATTRIBUTES)
+    if (!mediaLight && !busy && rt && !covers.count(950000) && !title.empty() && GetFileAttributesW((dir + L"\\media.img").c_str()) != INVALID_FILE_ATTRIBUTES)
         request(950000, dir + L"\\media.img", 480, 0);
 }
 static void mediaCommand(const std::string& t) {
