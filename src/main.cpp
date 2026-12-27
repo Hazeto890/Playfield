@@ -1030,8 +1030,6 @@ static void finderClear() { query.clear(); sortBy = showOnly = platAt = 0; rebui
 static void go(State s);
 static void onTop(bool top);
 static HWND gameWnd;
-static ULONGLONG minimizeAt;
-static int minimizeTries;
 static HANDLE frozen;
 static void thaw() {
     typedef LONG(NTAPI* Fn)(HANDLE);
@@ -1091,14 +1089,20 @@ static void openOverlay() {                  // one small screenshot is all it k
     SelectObject(mem, old); DeleteObject(bm); DeleteDC(mem); ReleaseDC(0, sc);
     go(INGAME); drop(shotBmp);
     BOOL cloak = TRUE; DwmSetWindowAttribute(win, 13, &cloak, sizeof cloak);
-    ShowWindow(win, SW_RESTORE); InvalidateRect(win, 0, FALSE); UpdateWindow(win); DwmFlush();
+    const bool mini = pauseGame == 2 && gameWnd;
+    ShowWindow(win, mini ? SW_SHOWNOACTIVATE : SW_RESTORE); onTop(true); InvalidateRect(win, 0, FALSE); UpdateWindow(win); DwmFlush();
     cloak = FALSE; DwmSetWindowAttribute(win, 13, &cloak, sizeof cloak);
-    fullAt = GetTickCount64();                  // the slide starts counting from here onTop(true); minimizeAt = pauseGame == 2 && gameWnd ? GetTickCount64() + 400 : 0; minimizeTries = 0;
+    fullAt = GetTickCount64();                  // the slide starts counting from here onTop(true); 
+    if (mini) {
+        ShowWindow(gameWnd, SW_MINIMIZE);
+        for (int i = 0; i < 40 && !IsIconic(gameWnd); i++) Sleep(20);
+        onTop(true);                             // back above the taskbar
+    }
     takeFocus(win); freeze(gameWnd);
     
 }
 static void menuAct(int act) {
-    thaw(); minimizeAt = 0;
+    thaw();
     if (state == INGAME && (act == 0 || act == 9) && gameWnd && IsIconic(gameWnd)) {
         ShowWindow(gameWnd, SW_RESTORE); Sleep(450);      // we stay on top until the game has redrawn
     }
@@ -2042,13 +2046,6 @@ static void poll() {
     }
     mediaUpdate((state == MENU || (state == INGAME && overlayPlayer != 2)) && page >= 1);     // start it after the slide
         if (state == LAUNCHING) { watchLaunch(); redraw(); }
-    if (minimizeAt && state == INGAME && GetTickCount64() >= minimizeAt) {
-        if (IsIconic(gameWnd) || ++minimizeTries > 5) minimizeAt = 0;
-        else {
-            ShowWindow(gameWnd, SW_MINIMIZE); onTop(true); takeFocus(win);
-            minimizeAt = GetTickCount64() + 300;
-        }
-    }
     {
         static bool was; static ULONGLONG at; bool now_b = false;
         for (DWORD i = 0; i < 4; i++) { struct { XINPUT_STATE x; DWORD spare; } p{}; if (!getPad(i, &p.x) && (p.x.Gamepad.wButtons & 0x0400)) now_b = true; }
