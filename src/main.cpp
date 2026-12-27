@@ -1087,8 +1087,13 @@ static void openOverlay() {                  // one small screenshot is all it k
         }
     }
     SelectObject(mem, old); DeleteObject(bm); DeleteDC(mem); ReleaseDC(0, sc);
-    go(INGAME); ShowWindow(win, SW_RESTORE); onTop(true); takeFocus(win); freeze(gameWnd);
-    if (pauseGame == 2 && gameWnd) { UpdateWindow(win); DwmFlush(); ShowWindowAsync(gameWnd, SW_SHOWMINNOACTIVE); }   // cover first, then minimize
+    go(INGAME); ShowWindow(win, SW_RESTORE); onTop(true); if (pauseGame == 2 && gameWnd) {           // same call as the Minimize item
+        UpdateWindow(win); DwmFlush();           // overlay is on screen first, so no wallpaper flash
+        ShowWindow(gameWnd, SW_MINIMIZE);
+        onTop(true);
+    }
+    takeFocus(win); freeze(gameWnd);
+    
 }
 static void menuAct(int act) {
     thaw();
@@ -1503,7 +1508,7 @@ static void paint(RECT dirty) {
     if (rt->EndDraw() == (HRESULT)D2DERR_RECREATE_TARGET) freeArt();
 }
 static void onTop(bool top) { SetWindowPos(win, top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
-static void go(State s) { full = false; descScroll = 0; removeAsk = false; exePick = -1; state = s; page = 0; item = 0; onTop(s == LAUNCHING); redraw(); }
+static void go(State s) { if (s == state && (s == MENU || s == INGAME)) return; full = false; descScroll = 0; removeAsk = false; exePick = -1; state = s; page = 0; item = 0; onTop(s == LAUNCHING); redraw(); }
 static void move(int d) {
     if (games.empty()) return;
     if (state == MENU || state == INGAME || state == OPTIONS) { int c = state == OPTIONS ? (removeAsk ? 2 : 5) : (int)menuItems().size() + 2; item = (item + (d > 0 ? 1 : c - 1)) % c; redraw(); return; }
