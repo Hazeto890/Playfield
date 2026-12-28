@@ -1504,7 +1504,7 @@ static void paint(RECT dirty) {
     if (rt->EndDraw() == (HRESULT)D2DERR_RECREATE_TARGET) freeArt();
 }
 static void onTop(bool top) { SetWindowPos(win, top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
-static void go(State s) { if (s == state && (s == MENU || s == INGAME)) return; full = false; descScroll = 0; removeAsk = false; exePick = -1; state = s; page = 0; item = 0; onTop(s == LAUNCHING); redraw(); }
+static void go(State s) { if (s == state && (s == MENU || s == INGAME)) return; full = false; descScroll = 0; removeAsk = false; exePick = -1; state = s; page = 0; item = 0; onTop(s == LAUNCHING || (s != PLAYING && GetForegroundWindow() == win)); redraw(); }
 static void move(int d) {
     if (games.empty()) return;
     if (state == MENU || state == INGAME || state == OPTIONS) { int c = state == OPTIONS ? (removeAsk ? 2 : 5) : (int)menuItems().size() + 2; item = (item + (d > 0 ? 1 : c - 1)) % c; redraw(); return; }
@@ -2237,6 +2237,9 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     case WM_ACTIVATE:
         if (state == PLAYING && LOWORD(wp) != WA_INACTIVE && !HIWORD(wp)) { go(BROWSE); moved = 0; }
         break;
+    case WM_ACTIVATEAPP:
+        if (state != INGAME && state != LAUNCHING) onTop(wp != 0);
+        break;
     case WM_DROPFILES: {
         wchar_t p[MAX_PATH];
         if (DragQueryFileW((HDROP)wp, 0, p, MAX_PATH)) {
@@ -2303,6 +2306,7 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int) {
         GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), 0, 0, h, 0);
     MSG msg;
     { const BOOL off = TRUE; DwmSetWindowAttribute(win, 3, &off, sizeof off); }
+    onTop(GetForegroundWindow() == win);
     for (;;) {
         while (PeekMessageW(&msg, 0, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) return 0;
