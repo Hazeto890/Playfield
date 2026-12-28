@@ -119,7 +119,6 @@ static int menuX, menuY, tabStyle, tabColor, arrows = 1, counter = 1, cdMs = 300
 static float transC;
 static int ultraLight, pauseGame, overlayPlayer;
 static bool mediaLight;
-static const wchar_t* holdNames[] = {L"Keep running", L"Pause", L"Minimize behind overlay"};
 static const wchar_t* playerNames[] = {L"Full", L"Light", L"Off"};
 static int clockYear = 1, clockRight, statAero = 1;
 static int marL = 80, marR = 80, marB = 160, mirGap = 6, osdKey;
@@ -473,7 +472,7 @@ static const Opt opts[] = {
     {L"Menu title side position",L"menux",&menuX,-40,200,4,0,0}, {L"Menu title height",L"menuy",&menuY,-40,100,4,0,0},
     {L"Settings text size",L"settext",&setText,16,34,1,0,0}, {L"Settings row height",L"setrow",&setRow,36,80,2,0,0},
     {L"Settings row gap",L"setgap",&setGap,0,20,1,0,0}, {L"Settings selector colour",L"setsel",&setSel,0,4,1,0,pickNames}, {L"Main menu selector colour",L"menusel",&menuSel,0,4,1,0,pickNames},
-    {L"Ultra light overlay",L"ultralight",&ultraLight,0,1,1,0,onNames}, {L"Game while overlay is open",L"pausegame",&pauseGame,0,2,1,0,holdNames}, {L"Overlay player",L"overlayplayer",&overlayPlayer,0,2,1,0,playerNames}, {L"Show year",L"clockyear",&clockYear,0,1,1,0,onNames}, {L"Time right of the date",L"clockright",&clockRight,0,1,1,0,onNames}, {L"Clock side position",L"clockx",&clockX,-300,40,4,0,0}, {L"Clock height",L"clocky",&clockY,-30,120,4,0,0}, {L"Clock spacing",L"clockpad",&clockPad,4,80,2,0,0}, {L"Clock separators",L"clocksep",&clockSep,0,1,1,0,onNames},
+    {L"Ultra light overlay",L"ultralight",&ultraLight,0,1,1,0,onNames}, {L"Pause game while overlay is open",L"pausegame",&pauseGame,0,1,1,0,onNames}, {L"Overlay player",L"overlayplayer",&overlayPlayer,0,2,1,0,playerNames}, {L"Show year",L"clockyear",&clockYear,0,1,1,0,onNames}, {L"Time right of the date",L"clockright",&clockRight,0,1,1,0,onNames}, {L"Clock side position",L"clockx",&clockX,-300,40,4,0,0}, {L"Clock height",L"clocky",&clockY,-30,120,4,0,0}, {L"Clock spacing",L"clockpad",&clockPad,4,80,2,0,0}, {L"Clock separators",L"clocksep",&clockSep,0,1,1,0,onNames},
     {L"Player aero",L"playeraero",&playerAero,0,1,1,0,onNames}, {L"Player side position",L"playerx",&playerX,-500,300,10,0,0}, {L"Player height",L"playery",&playerY,-100,100,5,0,0}, {L"Player size %",L"playersize",&playerSize,60,115,5,0,0},
     {L"Toggle and slider colour",L"ctlcolor",&ctlColor,0,4,1,0,ctlNames}, {L"Hide mouse on controller",L"hidemouse",&hideMouse,0,1,1,0,onNames},
     {L"SteamGridDB key (A to type)",L"sgdb:key",0,0,0,0,0,0},
@@ -1030,7 +1029,6 @@ static void finderClear() { query.clear(); sortBy = showOnly = platAt = 0; rebui
 static void go(State s);
 static void onTop(bool top);
 static HWND gameWnd;
-static bool fromDesktop;                     // overlay opened while the game was minimized
 static HANDLE frozen;
 static void thaw() {
     typedef LONG(NTAPI* Fn)(HANDLE);
@@ -1070,7 +1068,6 @@ static void openOverlay() {                  // one small screenshot is all it k
     const bool shell = !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd");
     if (front && front != win && !shell) gameWnd = front;        // games may recreate their window
     else if (!IsWindow(gameWnd)) gameWnd = 0;
-    fromDesktop = gameWnd && IsIconic(gameWnd);
     const int sw = ultraLight ? 96 : 192, sh = sw * 9 / 16;
     shot.assign(sw * sh * 4, 0);
     BITMAPINFO bi{}; bi.bmiHeader = {sizeof(BITMAPINFOHEADER), sw, -sh, 1, 32, BI_RGB};
@@ -1091,39 +1088,14 @@ static void openOverlay() {                  // one small screenshot is all it k
     SelectObject(mem, old); DeleteObject(bm); DeleteDC(mem); ReleaseDC(0, sc);
     go(INGAME); drop(shotBmp);
     BOOL cloak = TRUE; DwmSetWindowAttribute(win, 13, &cloak, sizeof cloak);
-    const bool mini = pauseGame == 2 && gameWnd;
-    ShowWindow(win, mini ? SW_SHOWNOACTIVATE : SW_RESTORE); onTop(true); InvalidateRect(win, 0, FALSE); UpdateWindow(win); DwmFlush();
+    ShowWindow(win, SW_RESTORE); onTop(true); InvalidateRect(win, 0, FALSE); UpdateWindow(win); DwmFlush();
     cloak = FALSE; DwmSetWindowAttribute(win, 13, &cloak, sizeof cloak);
-    fullAt = GetTickCount64();                  // the slide starts counting from here onTop(true); 
-    if (mini) {
-        ShowWindow(gameWnd, SW_MINIMIZE);
-        for (int i = 0; i < 40 && !IsIconic(gameWnd); i++) Sleep(20);
-        onTop(true);                             // back above the taskbar
-    }
+    fullAt = GetTickCount64();                  // the slide starts counting from here
     takeFocus(win); freeze(gameWnd);
     
 }
-static void claimScreen() {
-    ITaskbarList2* bar = 0;
-    SetWindowPos(win, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-    takeFocus(win);
-    if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, 0, CLSCTX_INPROC_SERVER, IID_ITaskbarList2, (void**)&bar))) {
-        if (SUCCEEDED(bar->HrInit())) bar->MarkFullscreenWindow(win, TRUE);
-        bar->Release();
-    }
-}
-static void menuAct(int act);
-// Closing is not "Resume": from the desktop it goes back to the desktop.
-static void dismissOverlay() {
-    if (!fromDesktop) { menuAct(0); return; }
-    thaw(); state = PLAYING; onTop(false); drop(shotBmp); shot.clear();
-    ShowWindow(win, SW_MINIMIZE); freeArt();
-}
 static void menuAct(int act) {
     thaw();
-    if (state == INGAME && (act == 0 || act == 9) && gameWnd && IsIconic(gameWnd)) {
-        ShowWindow(gameWnd, SW_RESTORE); Sleep(450);      // we stay on top until the game has redrawn
-    }
     if (act == 0) { if (state == INGAME || IsWindow(gameWnd)) { ShowWindow(gameWnd, IsIconic(gameWnd) ? SW_RESTORE : SW_SHOW); backToGame(); } }
     else if (act == 1) go(SETTINGS);
     else if (act == 2) { pickGames = 0; go(UPDATE); }
@@ -1131,7 +1103,7 @@ static void menuAct(int act) {
     else if (act == 4) { go(BROWSE); scanFolder(); }
     else if (act == 5) { if (state == INGAME) { ShowWindow(gameWnd, SW_MINIMIZE); state = PLAYING; onTop(false); } else go(BROWSE); ShowWindow(win, SW_MINIMIZE); }
     else if (act == 6) DestroyWindow(win);
-    else if (act == 7) { drop(shotBmp); shot.clear(); go(BROWSE); claimScreen(); }
+    else if (act == 7) { drop(shotBmp); shot.clear(); go(BROWSE); }
     else if (act == 8) {
         const std::vector<WORD> k[] = {{VK_CONTROL, VK_SHIFT, 'O'}, {VK_CONTROL, VK_SHIFT, VK_F12}, {VK_F12}, {VK_SCROLL}};
         std::vector<INPUT> in(k[osdKey].size() * 2);
@@ -1919,8 +1891,7 @@ static void nav(int dx, int dy) {
     else if (dy) { item = (item + dy + optCount()) % optCount(); redraw(); }
     else adjust(dx);
 }
-static void claimScreen();
-static void show() { go(BROWSE); moved = 0; ShowWindow(win, SW_RESTORE); claimScreen(); }
+static void show() { go(BROWSE); moved = 0; ShowWindow(win, SW_RESTORE); SetForegroundWindow(win); }
 static void play() {
     const Game& g = games[sel];
     SHELLEXECUTEINFOW s{sizeof s};
@@ -2017,7 +1988,7 @@ static void confirm() {
     }
     
 }
-static void back() { if (state == INGAME) dismissOverlay(); else if ((state == SEARCH || state == FILTER) && games.empty()) { finderClear(); go(BROWSE); } else if (slideSel) { slideSel = false; redraw(); } else if (state == SETTINGS && inRight && editCurve < 0 && !editing) { inRight = 0; redraw(); } else if (state == UPDATE) { if (pickGames) { pickGames = 0; item = 6; redraw(); } else go(MENU); } else if (editCurve >= 0) { editCurve = -1; redraw(); } else if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
+static void back() { if (state == INGAME) menuAct(0); else if ((state == SEARCH || state == FILTER) && games.empty()) { finderClear(); go(BROWSE); } else if (slideSel) { slideSel = false; redraw(); } else if (state == SETTINGS && inRight && editCurve < 0 && !editing) { inRight = 0; redraw(); } else if (state == UPDATE) { if (pickGames) { pickGames = 0; item = 6; redraw(); } else go(MENU); } else if (editCurve >= 0) { editCurve = -1; redraw(); } else if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
 // The launching screen stays until another window fills the screen.
 static void watchLaunch() {
     ULONGLONG now = GetTickCount64();
@@ -2071,7 +2042,7 @@ static void poll() {
         const bool press = now_b && !was && GetTickCount64() - at > 350; was = now_b;
         if (press && state != LAUNCHING && !editing) {
             at = GetTickCount64();
-            if (state == INGAME) dismissOverlay();
+            if (state == INGAME) menuAct(0);
             else if (state == PLAYING || IsIconic(win) || GetForegroundWindow() != win) openOverlay();
             else go(state == MENU ? BROWSE : MENU);
             return;
