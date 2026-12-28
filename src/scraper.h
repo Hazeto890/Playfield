@@ -297,12 +297,18 @@ static void autoDownload(int game, wstring name, int mask) {
 static void fetchWeather() {
     wchar_t city[64];
     GetPrivateProfileStringW(L"weather", L"city", L"", city, 64, (data() + L"settings.ini").c_str());
-    if (!*city) return;
-    std::thread([q = urlText(city), to = win] {
-        J g = getJson(L"https://geocoding-api.open-meteo.com/v1/search?count=1&name=" + q);
-        if (g[L"results"].a.empty()) return;
-        const J& p = g[L"results"].a[0];
-        J w = getJson(L"https://api.open-meteo.com/v1/forecast?current=temperature_2m,weather_code&latitude=" + p[L"latitude"].s + L"&longitude=" + p[L"longitude"].s);
+    wchar_t lat[32], lon[32];
+    GetPrivateProfileStringW(L"weather", L"lat", L"", lat, 32, (data() + L"settings.ini").c_str());
+    GetPrivateProfileStringW(L"weather", L"lon", L"", lon, 32, (data() + L"settings.ini").c_str());
+    if (!*city && !(*lat && *lon)) return;
+    std::thread([q = urlText(city), la = wstring(lat), lo = wstring(lon), to = win] {
+        wstring y = la, x = lo;
+        if (y.empty() || x.empty()) {
+            J g = getJson(L"https://geocoding-api.open-meteo.com/v1/search?count=1&name=" + q);
+            if (g[L"results"].a.empty()) return;
+            y = g[L"results"].a[0][L"latitude"].s; x = g[L"results"].a[0][L"longitude"].s;
+        }
+        J w = getJson(L"https://api.open-meteo.com/v1/forecast?current=temperature_2m,weather_code&latitude=" + y + L"&longitude=" + x);
         const J& c = w[L"current"];
         if (c[L"temperature_2m"].s.empty()) return;
         int code = _wtoi(c[L"weather_code"].s.c_str());

@@ -31,7 +31,7 @@ while (Get-Process -Id $parent -ErrorAction SilentlyContinue) {
   try {
     $s = $m.GetCurrentSession()
     if ($s) {
-      $t = $s.GetTimelineProperties(); $sec = $t.Position.TotalSeconds; if ($s.GetPlaybackInfo().PlaybackStatus -eq 'Playing') { $sec += ([DateTimeOffset]::Now - $t.LastUpdatedTime).TotalSeconds }; $pos = [int][Math]::Min($sec, $t.EndTime.TotalSeconds); $end = [int]$t.EndTime.TotalSeconds
+      $t = $s.GetTimelineProperties(); $sec = $t.Position.TotalSeconds; if ($s.GetPlaybackInfo().PlaybackStatus -eq 'Playing') { $sec += ([DateTimeOffset]::Now - $t.LastUpdatedTime).TotalSeconds }; $pos = [int][Math]::Min($sec, $t.EndTime.TotalSeconds); $playing = [int]($s.GetPlaybackInfo().PlaybackStatus -eq 'Playing'); $end = [int]$t.EndTime.TotalSeconds
       if (Test-Path "$dir\media.cmd") {
         $c = "$(Get-Content "$dir\media.cmd")"; Remove-Item "$dir\media.cmd"
         if ($c -eq 'play') { $null = wait ($s.TryTogglePlayPauseAsync()) ([bool]); $c = '' }
@@ -51,7 +51,7 @@ while (Get-Process -Id $parent -ErrorAction SilentlyContinue) {
       }
     } else { $title = ''; $artist = ''; $pos = 0; $end = 0 }
   } catch {}
-  try { [IO.File]::WriteAllText("$dir\media.txt", "$title`n$artist`n$pos $end`n") } catch {}
+  try { [IO.File]::WriteAllText("$dir\media.txt", "$title`n$artist`n$pos $end $playing`n") } catch {}
   $tick++; Start-Sleep -Milliseconds 300
 }
 )PS";
@@ -80,7 +80,7 @@ static void mediaUpdate(bool open) {
     wstring all = w; size_t a = all.find(L'\n'), b = a == wstring::npos ? a : all.find(L'\n', a + 1);
     if (b == wstring::npos) return;
     wstring title = all.substr(0, a), artist = all.substr(a + 1, b - a - 1);
-    int p_ = mediaPos, e_ = mediaEnd; swscanf(all.c_str() + b + 1, L"%d %d", &mediaPos, &mediaEnd); if (p_ != mediaPos || e_ != mediaEnd) redraw();
+    int p_ = mediaPos, e_ = mediaEnd; swscanf(all.c_str() + b + 1, L"%d %d %d", &mediaPos, &mediaEnd, &mediaPlaying); if (p_ != mediaPos || e_ != mediaEnd) redraw();
     if (title != mediaTitle || artist != mediaArtist) { mediaTitle = title; mediaArtist = artist; drop(covers[950000]); covers.erase(950000); redraw(); }
     if (!mediaLight && !busy && rt && !covers.count(950000) && !title.empty() && GetFileAttributesW((dir + L"\\media.img").c_str()) != INVALID_FILE_ATTRIBUTES)
         request(950000, dir + L"\\media.img", 480, 0);
