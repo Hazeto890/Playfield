@@ -3,6 +3,7 @@
 #include <xinput.h>
 #include <d2d1.h>
 #include <dwrite.h>
+#include <dwrite_1.h>
 #include <wincodec.h>
 #include <dwmapi.h>
 #include <commdlg.h>
@@ -117,6 +118,7 @@ static int btnH = 72, bThick = 4, bGlow = 5, bSel, hintPad = 34, hintMask[5] = {
 static float holdP;
 static int menuX, menuY, tabStyle, tabColor, arrows = 1, counter = 1, cdMs = 300, chMs = 300, ldMs = 280, lhMs = 280, coverD, coverH;
 static float transC;
+static int contentX = 80, lineSpace = 4, lineCaps = 1, clockBox;
 static int ultraLight, pauseGame, overlayPlayer;
 static bool mediaLight;
 static const wchar_t* playerNames[] = {L"Full", L"Light", L"Off"};
@@ -472,7 +474,7 @@ static const Opt opts[] = {
     {L"Menu title side position",L"menux",&menuX,-40,200,4,0,0}, {L"Menu title height",L"menuy",&menuY,-40,100,4,0,0},
     {L"Settings text size",L"settext",&setText,16,34,1,0,0}, {L"Settings row height",L"setrow",&setRow,36,80,2,0,0},
     {L"Settings row gap",L"setgap",&setGap,0,20,1,0,0}, {L"Settings selector colour",L"setsel",&setSel,0,4,1,0,pickNames}, {L"Main menu selector colour",L"menusel",&menuSel,0,4,1,0,pickNames},
-    {L"Ultra light overlay",L"ultralight",&ultraLight,0,1,1,0,onNames}, {L"Pause game while overlay is open",L"pausegame",&pauseGame,0,1,1,0,onNames}, {L"Overlay player",L"overlayplayer",&overlayPlayer,0,2,1,0,playerNames}, {L"Show year",L"clockyear",&clockYear,0,1,1,0,onNames}, {L"Time right of the date",L"clockright",&clockRight,0,1,1,0,onNames}, {L"Clock side position",L"clockx",&clockX,-300,40,4,0,0}, {L"Clock height",L"clocky",&clockY,-30,120,4,0,0}, {L"Clock spacing",L"clockpad",&clockPad,4,80,2,0,0}, {L"Clock separators",L"clocksep",&clockSep,0,1,1,0,onNames},
+    {L"Ultra light overlay",L"ultralight",&ultraLight,0,1,1,0,onNames}, {L"Pause game while overlay is open",L"pausegame",&pauseGame,0,1,1,0,onNames}, {L"Overlay player",L"overlayplayer",&overlayPlayer,0,2,1,0,playerNames}, {L"Clock background",L"clockbox",&clockBox,0,1,1,0,onNames}, {L"Show year",L"clockyear",&clockYear,0,1,1,0,onNames}, {L"Time right of the date",L"clockright",&clockRight,0,1,1,0,onNames}, {L"Clock side position",L"clockx",&clockX,-300,40,4,0,0}, {L"Clock height",L"clocky",&clockY,-30,120,4,0,0}, {L"Clock spacing",L"clockpad",&clockPad,4,80,2,0,0}, {L"Clock separators",L"clocksep",&clockSep,0,1,1,0,onNames},
     {L"Player aero",L"playeraero",&playerAero,0,1,1,0,onNames}, {L"Player side position",L"playerx",&playerX,-500,300,10,0,0}, {L"Player height",L"playery",&playerY,-100,100,5,0,0}, {L"Player size %",L"playersize",&playerSize,60,115,5,0,0},
     {L"Toggle and slider colour",L"ctlcolor",&ctlColor,0,4,1,0,ctlNames}, {L"Hide mouse on controller",L"hidemouse",&hideMouse,0,1,1,0,onNames},
     {L"SteamGridDB key (A to type)",L"sgdb:key",0,0,0,0,0,0},
@@ -505,7 +507,7 @@ static const Opt opts[] = {
     {L"Play button width",L"btnw",&btnW,150,600,10,4,0},
     {L"Button corner",L"btnround",&btnRound,0,60,2,4,0},
     {L"Play text offset",L"playoff",&playOff,-100,100,2,4,0}, {L"Aero side buttons",L"btnaero",&btnAero,0,1,1,4,onNames}, {L"Title below cover",L"showtitle",&showTitle,0,1,1,4,onNames}, {L"Play details below cover",L"showplayed",&showPlayed,0,1,1,4,onNames}, {L"Cover list bottom margin",L"marginb",&marB,40,260,4,4,0}, {L"Cover list left margin",L"marginl",&marL,0,240,4,4,0}, {L"Cover list right margin",L"marginr",&marR,0,240,4,4,0}, {L"Mirror distance",L"mirrorgap",&mirGap,0,60,2,4,0}, {L"Performance overlay hotkey (RTSS)",L"osdkey",&osdKey,0,3,1,4,osdNames}, {L"Hint bar on main screen",L"mainhints",&mainHints,0,1,1,4,onNames},
-    {L"Button top highlight",L"topline",&topLine,0,1,1,4,onNames}, {L"Play button glow",L"playglow",&playGlow,0,1,1,4,glowModes}, {L"Aero stat boxes",L"stataero",&statAero,0,1,1,4,onNames}, {L"Stat boxes above Play",L"showtime",&showTime,0,1,1,4,onNames}, {L"Button highlight %",L"hialpha",&hiAlpha,0,100,5,4,0}, {L"Button shadow %",L"loalpha",&loAlpha,0,100,5,4,0}, {L"Sharp highlight edge",L"hisharp",&hiSharp,0,1,1,4,onNames}, {L"Genre below cover",L"showgenre",&showGenre,0,1,1,4,onNames}, {L"Line under logo",L"submode",&subMode,0,1,1,4,subNames}, {L"Title side margin",L"titlemx",&titleMX,-60,200,4,4,0}, {L"Title top margin",L"titlemy",&titleMY,-30,80,2,4,0}, {L"Title to details gap",L"titlegap",&titleGap,-10,60,2,4,0},
+    {L"Button top highlight",L"topline",&topLine,0,1,1,4,onNames}, {L"Play button glow",L"playglow",&playGlow,0,1,1,4,glowModes}, {L"Aero stat boxes",L"stataero",&statAero,0,1,1,4,onNames}, {L"Stat boxes above Play",L"showtime",&showTime,0,1,1,4,onNames}, {L"Button highlight %",L"hialpha",&hiAlpha,0,100,5,4,0}, {L"Button shadow %",L"loalpha",&loAlpha,0,100,5,4,0}, {L"Sharp highlight edge",L"hisharp",&hiSharp,0,1,1,4,onNames}, {L"Genre below cover",L"showgenre",&showGenre,0,1,1,4,onNames}, {L"Left edge of logo and buttons",L"contentx",&contentX,16,200,4,4,0}, {L"Letter spacing under logo",L"linespace",&lineSpace,0,14,1,4,0}, {L"Capitals under logo",L"linecaps",&lineCaps,0,1,1,4,onNames}, {L"Line under logo",L"submode",&subMode,0,1,1,4,subNames}, {L"Title side margin",L"titlemx",&titleMX,-60,200,4,4,0}, {L"Title top margin",L"titlemy",&titleMY,-30,80,2,4,0}, {L"Title to details gap",L"titlegap",&titleGap,-10,60,2,4,0},
     {L"Play triangle size %",L"trisize",&triSize,50,200,5,4,0}, {L"Triangle to text",L"trigap",&triGap,0,60,2,4,0}, {L"Aero button brightness",L"aerotone",&aeroTone,-80,80,5,4,0}, {L"Aero follows left gradient",L"aeroleft",&aeroLeft,0,1,1,4,onNames},
     {L"Button height",L"btnh",&btnH,40,120,4,4,0}, {L"Button selector colour",L"bselcolor",&bSel,0,3,1,4,selNames}, {L"Button selector thickness",L"bthick",&bThick,1,10,1,4,0}, {L"Button glow",L"bglow",&bGlow,0,10,1,4,0},
     {L"Aero brightness",L"bartone",&barTone,-80,80,5,5,0}, {L"Aero white fade %",L"bargloss",&barGloss,0,60,2,5,0}, {L"Aero top line",L"barline",&barLine,0,1,1,5,onNames}, {L"Show Menu",L"h0",&hintMask[0],0,1,1,5,onNames}, {L"Show Play",L"h1",&hintMask[1],0,1,1,5,onNames}, {L"Show Details",L"h2",&hintMask[2],0,1,1,5,onNames}, {L"Show Jump",L"h3",&hintMask[3],0,1,1,5,onNames}, {L"Show Options",L"h4",&hintMask[4],0,1,1,5,onNames},
@@ -559,7 +561,7 @@ static int optCount() { int n = 0; for (auto& o : opts) n += o.tab == stab; retu
 struct Group { int tab; const wchar_t *name, *keys; };   // "#Text" is a section heading
 static const Group groups[] = {
     {0, L"Library", L"#Games @folder hidemouse #Online keys sgdb:key igdb:id igdb:secret"},
-    {0, L"Clock", L"clockyear clockright clockx clocky clockpad clocksep"},
+    {0, L"Clock", L"clockbox clockyear clockright clockx clocky clockpad clocksep"},
     {0, L"In-game overlay", L"ultralight pausegame overlayplayer osdkey"},
     {1, L"Layout", L"#Covers columns spacing corner tallratio #Wide cover horizontal wideratio hideleft #List leftlock loop marginl marginr marginb"},
     {1, L"Fonts", L"#Main font #Per text style telem tfont tvar tsize tshadow talpha"},
@@ -567,7 +569,7 @@ static const Group groups[] = {
     {1, L"Effects", L"#Shadow shadowdir shadowdist #Mirror mirrorsel mirrorall mirrorgap"},
     {1, L"Background", L"#Art bgmode bgheight #Gradients gradient leftgradient detgrad detleft"},
     {1, L"Menus", L"#Look setbg menusel setsel ctlcolor #Settings tabs tabstyle tabcolor #Settings rows settext setrow setgap arrows counter #Main menu menux menuy #Hold ring ringsize ringw ringline"},
-    {2, L"Game info", L"#Logo logo logosize submode #Under cover showtitle showplayed showgenre titlemx titlemy titlegap #Above buttons showtime stataero"},
+    {2, L"Game info", L"#Logo logo logosize submode #Placement contentx #Line under logo linespace linecaps #Under cover showtitle showplayed showgenre titlemx titlemy titlegap #Above buttons showtime stataero"},
     {2, L"Buttons", L"#Size btnw btnh btnround playoff trisize trigap #Selector bselcolor bthick btngap bglow playglow #Highlight topline hialpha loalpha hisharp #Aero playaero btnaero aerotone aeroleft"},
     {2, L"Hint bar", L"#Bar mainhints barstyle barheight bartone bargloss barline #Text hintpad iconsize hintsize hintbold hintcaps hintshadow #Show h0 h1 h2 h3 h4"},
     {2, L"Details page", L"cardaero cardtone cardgrad"},
@@ -673,7 +675,7 @@ static void aeroFill(float W, D2D1_ROUNDED_RECT r, int tone, bool follow) {
     drop(gr); drop(st); drop(bb); drop(b);
 }
 static D2D1_RECT_F btnRect(int n, float top) {
-    float bh = (float)btnH, x = n ? 80.f + btnW + 18 + (n - 1) * (bh + 14) : 80.f;
+    float bh = (float)btnH, x = n ? contentX + btnW + 18.f + (n - 1) * (bh + 14) : (float)contentX;
     return D2D1::RectF(x, top, x + (n ? bh : (float)btnW), top + bh);
 }
 static wstring subLine(int i) {
@@ -1112,6 +1114,22 @@ static void menuAct(int act) {
         SendInput(half, in.data(), sizeof(INPUT)); Sleep(90); SendInput(half, in.data() + half, sizeof(INPUT));
     } else if (act == 9) { PostMessageW(gameWnd, WM_CLOSE, 0, 0); backToGame(); }
 }
+static void spacedText(wstring t, float size, UINT32 colour, float x, float y, float spacing, bool caps, float alpha = 1) {
+    if (t.empty()) return;
+    if (caps) CharUpperW(&t[0]);
+    const wchar_t* fn; IDWriteFontCollection* fs; famFont(fam, fn, fs); size *= styles[fam].size / 100.f;
+    IDWriteTextFormat* f = 0; IDWriteTextLayout* l = 0; IDWriteTextLayout1* l1 = 0; ID2D1SolidColorBrush* b = 0;
+    dw->CreateTextFormat(fn, fs, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", &f);
+    if (f && SUCCEEDED(dw->CreateTextLayout(t.c_str(), (UINT32)t.size(), f, 1600, size * 2, &l))) {
+        if (SUCCEEDED(l->QueryInterface(__uuidof(IDWriteTextLayout1), (void**)&l1))) l1->SetCharacterSpacing(0, spacing, 0, {0, (UINT32)t.size()});
+        if (SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(colour, alpha), &b))) rt->DrawTextLayout({x, y}, l, b);
+    }
+    drop(b); drop(l1); drop(l); drop(f);
+}
+static UINT32 lighten(UINT32 c) {             // keeps dark accents readable
+    auto up = [](UINT32 v) { return v + (255 - v) * 35 / 100; };
+    return up(c >> 16 & 255) << 16 | up(c >> 8 & 255) << 8 | up(c & 255);
+}
 static void paint(RECT dirty) {
     RECT rc; GetClientRect(win, &rc);
     // Software target: artwork stays in system memory, not in VRAM.
@@ -1257,13 +1275,13 @@ static void paint(RECT dirty) {
                 const wstring info = played(sel); const size_t cut = info.find(L"  \u2022  ");
                                 const wstring heads[] = {L"PLAY TIME", L"LAST PLAYED"};
                 const wstring vals[] = {info.substr(7, cut - 7), info.substr(cut + 5)};
-                float bx = 80, top_ = rowTop(W) - 100; fam = 0;
+                float bx = (float)contentX, top_ = rowTop(W) - 100; fam = 0;
                 for (int i = 0; i < 2; i++) {
                     if (vals[i].empty()) continue;
-                    const float bw = std::max(textWidth(vals[i], 26, true), textWidth(heads[i], 14, true)) + 38;
+                    const float bw = std::max(textWidth(vals[i], 26, true), textWidth(heads[i], 13, true) + heads[i].size() * 2) + 38;
                     if (statAero) aeroFill(W, {{bx, top_, bx + bw, top_ + 80}, 12, 12}, -30, false);
                     else { b->SetColor(D2D1::ColorF(0x14161c, .55f)); rt->FillRoundedRectangle({{bx, top_, bx + bw, top_ + 80}, 12, 12}, b); }
-                    text(heads[i], 14, true, 0xb4b8bf, {bx + 18, top_ + 13, bx + bw + 20, top_ + 34});
+                    spacedText(heads[i], 13, 0xb4b8bf, bx + 18, top_ + 13, 2, true);
                     text(vals[i], 26, true, 0xffffff, {bx + 18, top_ + 36, bx + bw + 20, top_ + 74});
                     bx += bw + 16;
                 }
@@ -1273,11 +1291,11 @@ static void paint(RECT dirty) {
             if (showLogo && lg != covers.end() && lg->second) {
                 D2D1_SIZE_F z = lg->second->GetSize();
                 float ls = logoSize / 100.f, hh = ls * std::min(160.f, 460 * z.height / z.width), ww = hh * z.width / z.height;
-                float in = titleT, rest = 1 - ease(lgCurve, rawTitle), lx = 80 - (lgStyle == 0 ? rest * 60 : 0), by = ly + (lgStyle == 2 ? rest * 40 : 0);
+                float in = titleT, rest = 1 - ease(lgCurve, rawTitle), lx = contentX - (lgStyle == 0 ? rest * 60 : 0), by = ly + (lgStyle == 2 ? rest * 40 : 0);
                 if (lgStyle == 3) { ww *= 1 - rest * .2f; hh *= 1 - rest * .2f; }
                 rt->DrawBitmap(lg->second, D2D1::RectF(lx, by - hh, lx + ww, by), in);
-            } else if (!showLogo || g.f[20].empty()) text(g.f[0], 56, true, 0xf5f5f5, {80, ly - 76, W - 80, ly}, titleT);
-            fam = 2; text(subLine(sel), 22, true, accent, {80, ly + 16, W - 80, ly + 70}, titleT);
+            } else if (!showLogo || g.f[20].empty()) text(g.f[0], 56, true, 0xf5f5f5, {(float)contentX, ly - 76, W - 80, ly}, titleT);
+            fam = 2; spacedText(subLine(sel), 20, lighten(accent), (float)contentX, ly + 16, (float)lineSpace, lineCaps != 0, titleT);
             float x = cr.left + 12;
             if (e < 1) {
             fam = 1; if (showTitle) text(g.f[0], 20, true, 0xf5f5f5, {x - 12 + titleMX, y + e * 520 + ch + 28 + titleMY, x + 620 + titleMX, y + e * 520 + ch + 66 + titleMY}, titleT * (1 - e));
@@ -1486,6 +1504,11 @@ static void paint(RECT dirty) {
         wchar_t day[40] = L""; GetDateFormatEx(LOCALE_NAME_INVARIANT, 0, 0, clockYear ? L"ddd, MMM d, yyyy" : L"ddd, MMM d", day, 40, 0);
         const wstring parts[] = {clockRight ? wstring(clock) : wstring(day), clockRight ? wstring(day) : wstring(clock), weather};
         float cx_ = W - 60 + clockX;
+        if (clockBox) {
+            float all = 0; for (auto& p_ : parts) if (!p_.empty()) all += textWidth(p_, 26, false) + clockPad;
+            b->SetColor(D2D1::ColorF(0x14161c, .7f));
+            rt->FillRoundedRectangle({{cx_ - all + clockPad - 24, 36.f + clockY, cx_ + 24, 86.f + clockY}, 25, 25}, b);
+        }
         for (int i = 0; i < 3; i++) {
             if (parts[i].empty()) continue;
             const float wd = textWidth(parts[i], 26, false);
