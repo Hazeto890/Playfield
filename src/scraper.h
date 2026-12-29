@@ -228,7 +228,7 @@ static wstring detailsId(const wstring& name) {
 }
 static std::vector<std::pair<int, wstring>> detailsOf(const wstring& id, bool useIgdb = hasIgdb()) {
     if (useIgdb) {
-        J r = igdb("fields summary,genres.name,platforms.name,first_release_date,involved_companies.developer,involved_companies.publisher,involved_companies.company.name; where id = " +
+        J r = igdb("fields aggregated_rating,rating,age_ratings.organization.name,age_ratings.rating_category.rating,summary,genres.name,platforms.name,first_release_date,involved_companies.developer,involved_companies.publisher,involved_companies.company.name; where id = " +
                    std::to_string(_wtoi(id.c_str())) + ";");
         J g = r.a.empty() ? J() : r.a[0];
         auto add = [](wstring& to, const wstring& v) { to += (to.empty() ? L"" : L", ") + v; };
@@ -244,22 +244,31 @@ static std::vector<std::pair<int, wstring>> detailsOf(const wstring& id, bool us
             FILETIME f{(DWORD)t, (DWORD)(t >> 32)}; SYSTEMTIME s; wchar_t d[16];
             if (FileTimeToSystemTime(&f, &s)) { wsprintfW(d, L"%04d-%02d-%02d", s.wYear, s.wMonth, s.wDay); date = d; }
         }
-        return {{7, g[L"summary"].s}, {10, platforms}, {11, genres}, {12, dev}, {13, pub}, {14, date}};
+        wstring age;
+        for (auto& x : g[L"age_ratings"].a) {
+            const wstring org = x[L"organization"][L"name"].s, r_ = x[L"rating_category"][L"rating"].s;
+            if ((org == L"PEGI" || org == L"ESRB") && !r_.empty() && (age.empty() || org == L"PEGI")) age = org + L" " + r_;
+        }
+        auto score = [&](const wchar_t* k) { return g[k].s.empty() ? wstring() : std::to_wstring((int)(_wtof(g[k].s.c_str()) + .5)); };
+        return {{15, age}, {-1, score(L"aggregated_rating")}, {-2, score(L"rating")}, {7, g[L"summary"].s}, {10, platforms}, {11, genres}, {12, dev}, {13, pub}, {14, date}};
     }
     J d = steamDetails(id);
     auto join = [](const J& l, const wchar_t* k) { wstring r; for (auto& x : l.a) r += (r.empty() ? L"" : L", ") + (k ? x[k].s : x.s); return r; };
-    return {{7, d[L"short_description"].s}, {11, join(d[L"genres"], L"description")},
+    const wstring need = d[L"required_age"].s;
+    return {{15, _wtoi(need.c_str()) > 0 ? L"PEGI " + need : L""}, {-1, d[L"metacritic"][L"score"].s}, {7, d[L"short_description"].s}, {11, join(d[L"genres"], L"description")},
         {12, join(d[L"developers"], 0)}, {13, join(d[L"publishers"], 0)}, {14, d[L"release_date"][L"date"].s}};
 }
 static void setFields(int game, const std::vector<std::pair<int, wstring>>& v) {
+    for (auto& x : v) if (x.first < 0 && !x.second.empty()) put(game, x.first == -1 ? L"critic" : L"score", x.second);
     for (auto& x : v) for (auto& f : fields) if (f.col == x.first && !x.second.empty()) { games[game].f[f.col] = x.second; put(game, f.key, x.second); }
 }
 static void applyDetails() {
     if (hits.empty()) return;
     wstring id = hits[hit].first; int game = sel;
-    net([=] { auto v = detailsOf(id); return [=] { setFields(game, v); status = v[0].second.empty() ? L"No details returned" : L"Details applied"; }; });
+    net([=] { auto v = detailsOf(id); return [=] { setFields(game, v); status = v.empty() ? L"No details returned" : L"Details applied"; }; });
 }
 static void autoDownload(int game, wstring name, int mask) {
+    if (mask & 64) measureSize(game);
     mediaDir(game); autoBusy = true; status = L"Downloading...";
     wstring rel = L"art\\" + folderName(game) + L"\\", root = data(), auth = L"Authorization: Bearer " + sgdbKey();
     std::thread([=, to = win] {
