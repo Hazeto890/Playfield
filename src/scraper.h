@@ -69,7 +69,13 @@ static J igdbSearch(const wstring& name) {
     std::string u(WideCharToMultiByte(CP_UTF8, 0, name.c_str(), (int)name.size(), 0, 0, 0, 0), 0);
     WideCharToMultiByte(CP_UTF8, 0, name.c_str(), (int)name.size(), &u[0], (int)u.size(), 0, 0);
     u.erase(std::remove(u.begin(), u.end(), '"'), u.end()); u.erase(std::remove(u.begin(), u.end(), '\\'), u.end());
-    return igdb("search \"" + u + "\"; fields name; limit 15;");
+    J r = igdb("search \"" + u + "\"; fields name,total_rating_count; limit 25;");
+    auto rank = [&](const J& g) {
+        wstring a = g[L"name"].s, b_ = name; CharUpperW(&a[0]); CharUpperW(&b_[0]);
+        return (a == b_ ? 1000000 : 0) + _wtoi(g[L"total_rating_count"].s.c_str());
+    };
+    std::stable_sort(r.a.begin(), r.a.end(), [&](const J& x, const J& y) { return rank(x) > rank(y); });
+    return r;
 }
 static bool save(const wstring& url, const wstring& file) {
     std::string t = http(url); if (t.empty()) return false;
@@ -228,7 +234,7 @@ static wstring detailsId(const wstring& name) {
 }
 static std::vector<std::pair<int, wstring>> detailsOf(const wstring& id, bool useIgdb = hasIgdb()) {
     if (useIgdb) {
-        J r = igdb("fields aggregated_rating,rating,age_ratings.organization.name,age_ratings.rating_category.rating,summary,genres.name,platforms.name,first_release_date,involved_companies.developer,involved_companies.publisher,involved_companies.company.name; where id = " +
+        J r = igdb("fields aggregated_rating,rating,age_ratings.*,age_ratings.organization.name,age_ratings.rating_category.rating,summary,genres.name,platforms.name,first_release_date,involved_companies.developer,involved_companies.publisher,involved_companies.company.name; where id = " +
                    std::to_string(_wtoi(id.c_str())) + ";");
         J g = r.a.empty() ? J() : r.a[0];
         auto add = [](wstring& to, const wstring& v) { to += (to.empty() ? L"" : L", ") + v; };
@@ -246,7 +252,12 @@ static std::vector<std::pair<int, wstring>> detailsOf(const wstring& id, bool us
         }
         wstring age;
         for (auto& x : g[L"age_ratings"].a) {
-            const wstring org = x[L"organization"][L"name"].s, r_ = x[L"rating_category"][L"rating"].s;
+            wstring org = x[L"organization"][L"name"].s, r_ = x[L"rating_category"][L"rating"].s;
+            if (org.empty()) { const wstring id_ = x[L"organization"].s.empty() ? x[L"category"].s : x[L"organization"].s; org = id_ == L"1" ? L"ESRB" : id_ == L"2" ? L"PEGI" : L""; }
+            if (r_.empty()) {
+                const wchar_t* old_[] = {L"", L"3", L"7", L"12", L"16", L"18", L"", L"E", L"E", L"E10", L"T", L"M", L"18"};
+                const int n = _wtoi(x[L"rating"].s.c_str()); if (n > 0 && n < 13) r_ = old_[n];
+            }
             if ((org == L"PEGI" || org == L"ESRB") && !r_.empty() && (age.empty() || org == L"PEGI")) age = org + L" " + r_;
         }
         auto score = [&](const wchar_t* k) { return g[k].s.empty() ? wstring() : std::to_wstring((int)(_wtof(g[k].s.c_str()) + .5)); };
