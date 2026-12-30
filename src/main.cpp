@@ -33,7 +33,7 @@ static IWICImagingFactory* wic;
 static ID2D1HwndRenderTarget* rt;
 static ID2D1Bitmap* bg;
 static int bgFor = -1;
-enum State { BROWSE, DETAILS, MENU, LAUNCHING, PLAYING, SETTINGS, UPDATE, OPTIONS, EDIT, SCRAPE, SEARCH, FILTER, INGAME };
+enum State { BROWSE, DETAILS, MENU, LAUNCHING, PLAYING, SETTINGS, UPDATE, OPTIONS, EDIT, SCRAPE, SEARCH, FILTER, INGAME, EMU };
 static int bgMode = 1, bgHeight = 75, glow = 5, thick = 4, showLogo = 1;
 static ULONGLONG wideAt;
 static int spacing = 16;
@@ -180,7 +180,7 @@ static UINT32 accent = 0xdbbda1;
 static std::map<int, UINT32> found;          // accent taken from each cover
 static const UINT32 presets[] = {0, 0xdbbda1, 0xe3da4f, 0x4fa3ff, 0x5fd38a, 0xff5c6c, 0xb48cff, 0xf5f5f5};
 static const wchar_t* presetNames[] = {L"Auto", L"Sand", L"Gold", L"Blue", L"Green", L"Red", L"Purple", L"White"};          // saved in settings.ini
-struct Job { int key, gen; UINT w, h; wstring path; std::vector<BYTE> px; UINT fw, fh; std::vector<BYTE> sm; int smw, smh; };
+struct Job { int key, gen; UINT w, h; wstring path; std::vector<BYTE> px; UINT fw, fh; };
 static std::map<int, ID2D1Bitmap*> covers;   // only what is on screen
 
 template <class T> static void drop(T*& p) { if (p) p->Release(); p = nullptr; }
@@ -210,17 +210,6 @@ static void loadLibrary() {
     if (!g.f[0].empty()) games.push_back(g);
 }
 // Decode on a worker thread, straight to the drawn size: input never waits.
-static void shrinkCopy(Job* j) {                 // runs on the decode thread
-    int step = std::max(1u, j->w / 192), w = j->w / step, hh = j->h / step;
-    if (w < 1 || hh < 1) return;
-    std::vector<BYTE> img(w * hh * 4);
-    for (int y = 0; y < hh; y++) for (int x = 0; x < w; x++) for (int c = 0; c < 4; c++) {
-        int sum = 0;
-        for (int v = 0; v < step; v++) for (int u = 0; u < step; u++) sum += j->px[((y * step + v) * j->w + x * step + u) * 4 + c];
-        img[(y * w + x) * 4 + c] = (BYTE)(sum / (step * step));
-    }
-    j->sm = img; j->smw = w; j->smh = hh;
-}
 static void decode(Job* j, HWND to) {
     CoInitializeEx(0, COINIT_MULTITHREADED);
     IWICImagingFactory* fac = 0; IWICBitmapDecoder* d = 0; IWICBitmapFrameDecode* f = 0;
@@ -230,19 +219,28 @@ static void decode(Job* j, HWND to) {
         && SUCCEEDED(d->GetFrame(0, &f))) {
         fac->CreateBitmapScaler(&s); fac->CreateFormatConverter(&c);
         UINT fw = 0, fh = 0; f->GetSize(&fw, &fh); j->fw = fw; j->fh = fh;
-        if (j->key < 0 && fw && fh) {       // background: fill the screen, never upscale the file
-            const bool wide_ = (bgMode == 3 || (bgMode == 4 && fw / (float)fh > j->w / (float)j->h * 1.25f)) && bgHeight >= 100;
-            const float sc = std::min(1.f, wide_ ? j->w / (float)fw : std::max(j->w / (float)fw, j->h / (float)fh));
-            j->w = std::max(1u, (UINT)(fw * sc)); j->h = std::max(1u, (UINT)(fh * sc));
+        UINT sw = j->w, sh = j->h; WICRect crop{};
+        if (j->key < 0 && fw && fh) {
+            const float sc = std::min(1.f, std::max(j->w / (float)fw, j->h / (float)fh));
+            sw = std::max(1u, (UINT)(fw * sc)); sh = std::max(1u, (UINT)(fh * sc));
+            const bool hero_ = bgMode == 3 || (bgMode == 4 && fw / (float)fh > j->w / (float)j->h * 1.25f);
+            if (hero_ && bgHeight >= 100) {                 // hero art is shown at screen width
+                const float fit = std::min(1.f, j->w / (float)fw);
+                sw = (UINT)(fw * fit); sh = (UINT)(fh * fit);
+            }
+            const bool trim = bgMode == 1 || (bgMode == 4 && !hero_);
+            const UINT cw_ = trim ? std::min(sw, j->w) : sw, ch_ = trim ? std::min(sh, j->h) : sh;
+            crop = {(INT)(sw - cw_) / 2, (INT)(sh - ch_) / 2, (INT)cw_, (INT)ch_};
+            j->w = cw_; j->h = ch_;
         }
         if (!j->h) j->h = std::max(1u, fw ? j->w * fh / fw : 1u);
+        if (!crop.Width) { sw = j->w; sh = j->h; }
         j->px.resize(j->w * j->h * 4);
-        if (FAILED(s->Initialize(f, j->w, j->h, WICBitmapInterpolationModeFant)) ||
+        if (FAILED(s->Initialize(f, sw, sh, WICBitmapInterpolationModeFant)) ||
             FAILED(c->Initialize(s, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, 0, 0, WICBitmapPaletteTypeCustom)) ||
-            FAILED(c->CopyPixels(0, j->w * 4, (UINT)j->px.size(), j->px.data()))) j->px.clear();
+            FAILED(c->CopyPixels(crop.Width ? &crop : 0, j->w * 4, (UINT)j->px.size(), j->px.data()))) j->px.clear();
     }
     drop(c); drop(s); drop(f); drop(d); drop(fac);
-    if (j->key < 0 && !j->px.empty()) shrinkCopy(j);
     CoUninitialize();
     if (!PostMessageW(to, WM_APP + 1, 0, (LPARAM)j)) delete j;
 }
@@ -301,9 +299,14 @@ static void request(int key, const wstring& path, UINT w, UINT h) {
 static void makeBlur(const Job* j) {
     drop(prevBlur); prevBlur = blurBg; blurBg = 0;
     if (j->px.empty()) return;
-    if (j->sm.empty()) return;
-    const int w = j->smw, hh = j->smh;
-    std::vector<BYTE> img = j->sm;
+    int step = std::max(1u, j->w / 192), w = j->w / step, hh = j->h / step;
+    if (w < 1 || hh < 1) return;
+    std::vector<BYTE> img(w * hh * 4);
+    for (int y = 0; y < hh; y++) for (int x = 0; x < w; x++) for (int c = 0; c < 4; c++) {
+        int sum = 0;
+        for (int v = 0; v < step; v++) for (int u = 0; u < step; u++) sum += j->px[((y * step + v) * j->w + x * step + u) * 4 + c];
+        img[(y * w + x) * 4 + c] = (BYTE)(sum / (step * step));
+    }
     for (int pass = 0; pass < 4; pass++) {
         std::vector<BYTE> src = img; bool across = pass % 2 == 0;
         for (int y = 0; y < hh; y++) for (int x = 0; x < w; x++) for (int c = 0; c < 3; c++) {
@@ -679,6 +682,7 @@ static wstring faceName(int);
 static wstring keySaved(const wchar_t*);
 static void measureSize(int);
 static void setStatus(int, const wchar_t*);
+static void loadEmus();
 static void drawScrape(float W, ID2D1SolidColorBrush* b);
 static void scrapeCommit(), scrapeConfirm(), scrapeNav(int, int), scrape(), fetchWeather(), autoDownload(int, wstring, int), scrollArt(int);
 static float textWidth(const wstring& s, float size, bool bold) {
@@ -871,20 +875,23 @@ static void ringAround(ID2D1SolidColorBrush* b, D2D1_RECT_F r, float rad, int ga
 }
 static void spacedText(wstring t, float size, UINT32 colour, float x, float y, float spacing, bool caps, float alpha = 1);
 static void drawCards(float W, float e, ID2D1SolidColorBrush* b) {
-    const float cw = (W - marL - marR + spacing) / columns - spacing, ch = cw * tallRatio[tallAR];
-    const float w = horizontal ? ch * wideRatio[wideAR] : cw * 3, L = (float)marL, T = coverBase() - ch + (1 - e) * 420;
-    const D2D1_ROUNDED_RECT r = {{L, T, L + w, T + ch}, (float)corner, (float)corner};
-    if (cardAero) aeroFill(W, r, cardTone, cardGrad != 0);
-    else { b->SetColor(D2D1::ColorF(0x0c0e12, .72f * e)); rt->FillRoundedRectangle(r, b); }
+    const float T = rowTop(W) + btnH + 34 + (1 - e) * 420, B = 1080.f - barH;
+    const D2D1_RECT_F r = {0, T, W, B + (1 - e) * 420};
+    if (cardAero) aeroFill(W, {r, 0, 0}, cardTone, cardGrad != 0, false);
+    else { b->SetColor(D2D1::ColorF(0x0c0e12, .72f * e)); rt->FillRectangle(r, b); }
+    b->SetColor(D2D1::ColorF(1, 1, 1, .22f)); rt->FillRectangle({0, T, W, T + 1}, b);
     const wstring info = played(sel); const size_t cut = info.find(L"  \u2022  ");
-    fam = 9; spacedText(L"PLAY TIME", 13, 0x9aa0a6, L + 28, T + 20, 2, true); spacedText(L"LAST PLAYED", 13, 0x9aa0a6, L + 230, T + 20, 2, true);
-    fam = 10; text(info.substr(7, cut - 7), 28, true, 0xffffff, {L + 28, T + 44, L + 220, T + 90}); text(info.substr(cut + 5), 28, true, 0xffffff, {L + 230, T + 44, L + w - 20, T + 90});
-    fam = 0;
-    const D2D1_RECT_F area = {L + 28, T + 98, L + w - 28, T + ch - 18};
+    const wstring heads[] = {L"PLAY TIME", L"LAST PLAYED", L"CRITIC", L"USERS"};
+    const wstring vals[] = {info.substr(7, cut - 7), info.substr(cut + 5), get(sel, L"critic", L""), get(sel, L"score", L"")};
+    float x = (float)contentX;
+    for (int i = 0; i < 4; i++) {
+        if (vals[i].empty()) continue;
+        fam = 9; spacedText(heads[i], 13, 0x9aa0a6, x, T + 30, 2, true);
+        fam = 10; text(vals[i], 28, true, 0xffffff, {x, T + 56, x + 320, T + 100});
+        fam = 0; x += i == 1 ? 260.f : i == 0 ? 180.f : 110.f;
+    }
+    const D2D1_RECT_F area = {std::max(x + 30, W * .45f), T + 28, W - 60, B - 20};
     rt->PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_ALIASED);
-    const wstring critic = get(sel, L"critic", L""), users = get(sel, L"score", L"");
-    fam = 9; if (!critic.empty()) spacedText(L"CRITIC", 13, 0x9aa0a6, L + w - 190, T + 20, 2, true); if (!users.empty()) spacedText(L"USERS", 13, 0x9aa0a6, L + w - 95, T + 20, 2, true);
-    fam = 10; text(critic, 28, true, 0xffffff, {L + w - 190, T + 44, L + w - 110, T + 90}); text(users, 28, true, 0xffffff, {L + w - 95, T + 44, L + w - 10, T + 90}); fam = 0;
     text(games[sel].f[7], 19, false, 0xdde1e6, {area.left, area.top - descScroll, area.right, area.top - descScroll + 3000});
     rt->PopAxisAlignedClip();
 }
@@ -1128,6 +1135,7 @@ struct MenuItem { const wchar_t *label, *mark; int act; };
 static std::vector<MenuItem> menuItems() {
     if (state == INGAME) return {{L"Resume", L"\u25B6", 0}, {L"Minimize", L"\u2014", 5}, {L"Return to launcher", L"\u2302", 7}, {L"Performance overlay", L"\u2261", 8}, {L"Exit game", L"\u2715", 9}};
     std::vector<MenuItem> v = {{L"Settings", L"\u2699", 1}, {L"Update metadata", L"\u21BB", 2}, {L"Add game", L"\u002B", 3}, {L"Scan games folder", L"\u2315", 4}, {L"Minimize", L"\u2014", 5}, {L"Exit launcher", L"\u21E5", 6}};
+    v.insert(v.begin() + 4, {L"Emulators", L"\u25A3", 10});
     if (IsWindow(gameWnd)) v.insert(v.begin(), {L"Resume game", L"\u25B6", 0});
     return v;
 }
@@ -1181,9 +1189,10 @@ static void menuAct(int act) {
     else if (act == 1) go(SETTINGS);
     else if (act == 2) { pickGames = 0; go(UPDATE); }
     else if (act == 3) { go(BROWSE); addDialog(); }
-    else if (act == 4) { go(BROWSE); scanFolder(); }
+    else if (act == 4) { go(BROWSE); scanFolder(); loadEmus(); }
     else if (act == 5) { if (state == INGAME) { ShowWindow(gameWnd, SW_MINIMIZE); state = PLAYING; onTop(false); } else go(BROWSE); ShowWindow(win, SW_MINIMIZE); }
     else if (act == 6) DestroyWindow(win);
+    else if (act == 10) go(EMU);
     else if (act == 7) { drop(shotBmp); shot.clear(); go(BROWSE); }
     else if (act == 8) {
         const std::vector<WORD> k[] = {{VK_CONTROL, VK_SHIFT, 'O'}, {VK_CONTROL, VK_SHIFT, VK_F12}, {VK_F12}, {VK_SCROLL}};
@@ -1241,6 +1250,97 @@ static float centred(const wstring& t, const wchar_t* family, float size, UINT32
 static void dismissOverlay() {
     if (!fromDesktop) { menuAct(0); return; }
     thaw(); state = PLAYING; onTop(false); drop(shotBmp); shot.clear(); ShowWindow(win, SW_MINIMIZE); freeArt();
+}
+// Emulators: data\emulators.ini, one section per entry. Every ROM becomes a game.
+struct Emu { wstring type, exe, roms, core; };
+static std::vector<Emu> emus;
+static void saveEmus() {
+    const wstring file = data() + L"emulators.ini"; DeleteFileW(file.c_str());
+    for (int i = 0; i < (int)emus.size(); i++) {
+        const wstring n = std::to_wstring(i);
+        const std::pair<const wchar_t*, wstring> kv[] = {{L"type", emus[i].type}, {L"exe", emus[i].exe}, {L"roms", emus[i].roms}, {L"core", emus[i].core}};
+        for (auto& p : kv) WritePrivateProfileStringW(n.c_str(), p.first, p.second.c_str(), file.c_str());
+    }
+}
+static wstring platformOf(const Emu& e) {
+    if (e.type == L"eden") return L"Nintendo Switch";
+    wstring c = e.core.substr(e.core.find_last_of(L'\\') + 1); CharLowerW(&c[0]);
+    const wchar_t* map[][2] = {{L"snes", L"SNES"}, {L"mesen", L"NES"}, {L"nestopia", L"NES"}, {L"fceumm", L"NES"}, {L"mgba", L"Game Boy Advance"}, {L"gambatte", L"Game Boy"},
+        {L"mupen", L"Nintendo 64"}, {L"genesis", L"Sega Genesis"}, {L"swanstation", L"PlayStation"}, {L"beetle_psx", L"PlayStation"}, {L"pcsx", L"PlayStation"}, {L"ppsspp", L"PSP"}, {L"melon", L"Nintendo DS"}, {L"flycast", L"Dreamcast"}};
+    for (auto& m_ : map) if (c.find(m_[0]) != wstring::npos) return m_[1];
+    return L"RetroArch";
+}
+static void scanRoms(const Emu& e, const wstring& dir, int depth) {
+    WIN32_FIND_DATAW f; HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &f);
+    if (h == INVALID_HANDLE_VALUE) return;
+    const wstring types = e.type == L"eden" ? L" .nsp .xci .nca .nro " : L" .sfc .smc .nes .gba .gb .gbc .n64 .z64 .v64 .md .gen .cue .chd .iso .pbp .nds .gdi .cdi .zip .7z ";
+    do {
+        const wstring n = f.cFileName, full = dir + L"\\" + n;
+        if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { if (depth && n[0] != L'.') scanRoms(e, full, depth - 1); continue; }
+        const size_t dot = n.find_last_of(L'.'); if (dot == wstring::npos) continue;
+        wstring ext = n.substr(dot); CharLowerW(&ext[0]);
+        if (types.find(L" " + ext + L" ") == wstring::npos || n.find(L"[UPD]") != wstring::npos || n.find(L"[DLC]") != wstring::npos) continue;
+        if (std::any_of(games.begin(), games.end(), [&](const Game& g) { return !_wcsicmp(g.f[1].c_str(), full.c_str()); })) continue;
+        wstring name; int skip_ = 0;                       // drop (USA) and [id] tags
+        for (wchar_t c : n.substr(0, dot)) { if (c == L'(' || c == L'[') skip_++; else if (c == L')' || c == L']') skip_ = std::max(0, skip_ - 1); else if (!skip_) name += c; }
+        while (!name.empty() && name.back() == L' ') name.pop_back();
+        if (name.empty()) name = n.substr(0, dot);
+        Game g; g.f[0] = name; g.id = name;
+        if (std::any_of(games.begin(), games.end(), [&](const Game& o) { return o.id == g.id; })) g.id = name + L" (" + platformOf(e) + L")";
+        if (isRemoved(g.id)) continue;
+        g.f[1] = full; g.f[3] = e.exe.substr(0, e.exe.find_last_of(L'\\')); g.f[10] = platformOf(e); g.f[18] = e.exe;
+        g.f[2] = e.type == L"eden" ? L"-f -g {file}" : L"-L \"" + e.core + L"\" -f {file}";
+        g.f[17] = L"-";                                    // no folder size for ROMs
+        games.push_back(g);
+        const int i = (int)games.size() - 1;
+        for (const Field& fd : fields) games[i].f[fd.col] = get(i, fd.key, games[i].f[fd.col]);
+    } while (FindNextFileW(h, &f));
+    FindClose(h);
+}
+static void loadEmus() {
+    const wstring file = data() + L"emulators.ini";
+    emus.clear();
+    for (int i = 0; i < 12; i++) {
+        auto read = [&](const wchar_t* key) { wchar_t v[MAX_PATH]; GetPrivateProfileStringW(std::to_wstring(i).c_str(), key, L"", v, MAX_PATH, file.c_str()); return wstring(v); };
+        const Emu e = {read(L"type"), read(L"exe"), read(L"roms"), read(L"core")};
+        if (!e.exe.empty()) { emus.push_back(e); scanRoms(e, e.roms, 3); }
+    }
+}
+static wstring pickFile(const wchar_t* title, const wchar_t* filter, const wstring& dir) {
+    wchar_t file[MAX_PATH] = L""; OPENFILENAMEW o{sizeof o};
+    o.hwndOwner = win; o.lpstrFile = file; o.nMaxFile = MAX_PATH; o.lpstrFilter = filter; o.lpstrTitle = title;
+    o.lpstrInitialDir = dir.empty() ? 0 : dir.c_str(); o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+    return GetOpenFileNameW(&o) ? wstring(file) : wstring();
+}
+static void addEmu(bool eden) {
+    hidden = false;
+    Emu e; e.type = eden ? L"eden" : L"retroarch";
+    e.exe = pickFile(eden ? L"Choose eden.exe" : L"Choose retroarch.exe", L"Programs\0*.exe\0", L"");
+    if (e.exe.empty()) return;
+    if (!eden) { e.core = pickFile(L"Choose the core for this system", L"RetroArch cores\0*.dll\0", e.exe.substr(0, e.exe.find_last_of(L'\\')) + L"\\cores"); if (e.core.empty()) return; }
+    BROWSEINFOW bi{}; bi.hwndOwner = win; bi.lpszTitle = L"ROM folder"; bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    PIDLIST_ABSOLUTE p = SHBrowseForFolderW(&bi); wchar_t path[MAX_PATH] = L"";
+    if (p) SHGetPathFromIDListW(p, path); CoTaskMemFree(p);
+    if (!*path) return;
+    e.roms = path; emus.push_back(e); saveEmus(); scanRoms(e, e.roms, 3); freeArt(); redraw();
+}
+static void removeEmu(int i) {
+    if (i < 0 || i >= (int)emus.size() || autoBusy) return;
+    const wstring root = emus[i].roms + L"\\";
+    games.erase(std::remove_if(games.begin(), games.end(), [&](const Game& g) { return !g.f[18].empty() && !_wcsnicmp(g.f[1].c_str(), root.c_str(), root.size()); }), games.end());
+    emus.erase(emus.begin() + i); saveEmus(); queue.clear(); found.clear(); freeArt(); sel = pos = 0; selX = cam = 0; redraw();
+}
+static void drawEmus(float W, ID2D1SolidColorBrush* b) {
+    panelBg(W, {0, 0, W, 1080});
+    text(L"Emulators", 42, true, 0xffffff, {80, 50, W - 80, 120});
+    const int n = (int)emus.size();
+    for (int i = 0; i < n + 2; i++) {
+        const float y = 160 + i * 66.f;
+        b->SetColor(D2D1::ColorF(i == item ? pickColour(menuSel) : 0x000000, i == item ? 1.f : .3f)); rt->FillRectangle({80, y, W - 80, y + 58}, b);
+        const wstring t = i == n ? L"+ Add RetroArch system" : i == n + 1 ? L"+ Add Eden (Switch)" : platformOf(emus[i]) + L"     " + emus[i].roms;
+        text(t, 24, false, i == item ? inkOn(pickColour(menuSel)) : 0xf5f5f5, {104, y + 13, W - 100, y + 54});
+    }
+    hintsRight(W, {{Btn::X, L"Remove", -1}, {Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}});
 }
 static void paint(RECT dirty) {
     RECT rc; GetClientRect(win, &rc);
@@ -1314,7 +1414,7 @@ static void paint(RECT dirty) {
                 drop(below);
                 drop(gr); drop(st); return;
             }
-            rt->DrawBitmap(m, D2D1::RectF(-zoom, -zoom * .56f, W + zoom, hh + zoom * .56f), alpha, bgZoom || zoom ? D2D1_BITMAP_INTERPOLATION_MODE_LINEAR : D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, src);
+            rt->DrawBitmap(m, D2D1::RectF(-zoom, -zoom * .56f, W + zoom, hh + zoom * .56f), alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src);
         };
         if (fade < 1) art(prevBg, 1, 0);
         art(bg, std::min(1.f, ease(bgCurve, fade)), bgStyle ? (1 - ease(bgCurve, fade)) * 50 : 0);
@@ -1427,7 +1527,9 @@ static void paint(RECT dirty) {
             if (m > 0) ringAround(b, btnRect(state == DETAILS ? item : 0, by0), state == DETAILS && item ? std::min((float)btnRound, smSize / 2.f) : pr, btnGap, bThick, bGlow, bSel, m);
             float ly = rowTop(W) - 32 - genreHeight() - (showTime ? 100 : 0); fam = 1;
             const D2D1_MATRIX_3X2_F o3 = nudge_(rt, statDX, statDY);
-            if (showTime) {
+            const float fold = 1 - glide(trans, 8, 10);
+            { D2D1_MATRIX_3X2_F now_; rt->GetTransform(&now_); rt->SetTransform(D2D1::Matrix3x2F::Scale(1, fold, {0, rowTop(W) - 20}) * now_); }
+            if (showTime && fold > .03f) {
                 const wstring info = played(sel); const size_t cut = info.find(L"  \u2022  ");
                                 const wstring heads[] = {L"PLAY TIME", L"LAST PLAYED"};
                 const wstring vals[] = {info.substr(7, cut - 7), info.substr(cut + 5)};
@@ -1723,6 +1825,7 @@ static void paint(RECT dirty) {
     }
     if (state == SETTINGS) settingsPage(W, b);
     if (state == SEARCH || state == FILTER) drawFinder(W, b);
+    if (state == EMU) drawEmus(W, b);
     fam = 4;
     if (state != LAUNCHING) {
         wchar_t day[40] = L""; GetDateFormatEx(LOCALE_NAME_INVARIANT, 0, 0, clockYear ? L"ddd, MMM d, yyyy" : L"ddd, MMM d", day, 40, 0);
@@ -2114,6 +2217,7 @@ static void nudge(int d) {
     if (o.v) { *o.v = std::max(o.lo, std::min(o.hi, *o.v + d)); adjust(0); }
 }
 static void nav(int dx, int dy) {
+    if (state == EMU) { const int n = (int)emus.size() + 2; item = (item + dy + n) % n; redraw(); return; }
     if (picking) { const int n = (int)genres.size(); pickAt = (pickAt + dx + dy * 3 + n) % n; redraw(); return; }
     if ((state == MENU || state == INGAME) && dy) {
         const int nm = (int)menuItems().size();
@@ -2208,6 +2312,7 @@ static void startUpdate() {
 static void resetAnimations();
 static void adjust(int);
 static void confirm() {
+    if (state == EMU) { if (item >= (int)emus.size()) addEmu(item > (int)emus.size()); return; }
     if (picking) {
         wstring& v = games[sel].f[11]; wstring all = L", " + v + L",", key = L", " + genres[pickAt] + L",";
         const size_t at = all.find(key);
@@ -2290,7 +2395,7 @@ static void confirm() {
     }
     
 }
-static void back() { if (picking) { picking = false; redraw(); } else if (state == INGAME) dismissOverlay(); else if ((state == SEARCH || state == FILTER) && games.empty()) { finderClear(); go(BROWSE); } else if (slideSel) { slideSel = false; redraw(); } else if (state == SETTINGS && inRight && editCurve < 0 && !editing) { inRight = 0; redraw(); } else if (state == UPDATE) { if (pickGames) { pickGames = 0; item = 7; redraw(); } else go(MENU); } else if (editCurve >= 0) { editCurve = -1; redraw(); } else if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
+static void back() { if (state == EMU) go(MENU); else if (picking) { picking = false; redraw(); } else if (state == INGAME) dismissOverlay(); else if ((state == SEARCH || state == FILTER) && games.empty()) { finderClear(); go(BROWSE); } else if (slideSel) { slideSel = false; redraw(); } else if (state == SETTINGS && inRight && editCurve < 0 && !editing) { inRight = 0; redraw(); } else if (state == UPDATE) { if (pickGames) { pickGames = 0; item = 7; redraw(); } else go(MENU); } else if (editCurve >= 0) { editCurve = -1; redraw(); } else if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
 // The launching screen stays until another window fills the screen.
 static void watchLaunch() {
     ULONGLONG now = GetTickCount64();
@@ -2397,7 +2502,7 @@ static void poll() {
                 for (int o : {0, 1, -1, 2, -2}) {
                     int i = looping ? wrap(sel + o) : sel + o;
                     if (i < 0 || i >= (int)games.size() || covers.count(100000 + i)) continue;
-                    request(100000 + i, games[i].f[19].empty() ? games[i].f[5] : games[i].f[19], (UINT)(cw * 3 * k), 0);
+                    request(100000 + i, games[i].f[19].empty() ? games[i].f[5] : games[i].f[19], (UINT)(cw * tallRatio[tallAR] * wideRatio[wideAR] * k + 2), 0);
                     return true;
                 }
                 return false; }()) {}
@@ -2496,6 +2601,7 @@ static void poll() {
     if (down & XINPUT_GAMEPAD_RIGHT_SHOULDER) { setTab(1); if (state == DETAILS) move(1); }
     if (down & XINPUT_GAMEPAD_A) confirm();
     if (down & XINPUT_GAMEPAD_B) back();
+    if ((down & XINPUT_GAMEPAD_X) && state == EMU) removeEmu(item);
     if ((down & XINPUT_GAMEPAD_X) && (state == SEARCH || state == FILTER)) finderClear();
     if ((down & XINPUT_GAMEPAD_X) && editCurve >= 0) presetCurve();
         if ((down & XINPUT_GAMEPAD_X) && state == EDIT && !editing) scrape();
@@ -2582,6 +2688,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         if (wp == VK_NEXT) { setTab(1); return 0; }
         if (wp == VK_F5 && state == EDIT) { scrape(); return 0; }
         if (wp == 'P' && editCurve >= 0) { presetCurve(); return 0; }
+        if (wp == VK_DELETE && state == EMU) { removeEmu(item); return 0; }
         if (wp == 'O' && state == BROWSE && !games.empty()) { go(OPTIONS); return 0; }
         if (wp == VK_LEFT) nav(-1, 0); else if (wp == VK_RIGHT) nav(1, 0);
         else if (wp == VK_UP) nav(0, -1); else if (wp == VK_DOWN) nav(0, 1);
@@ -2605,6 +2712,7 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int) {
     applyEdits();
     loadAdded();
     scanFolder();
+    loadEmus();
     for (int i = 0; i < (int)games.size(); i++) autoStatus(i, 0, stat(i, L"seconds", 8), stat(i, L"last", 9), unixNow());
     if (HMODULE xi = LoadLibraryW(L"xinput1_4.dll"))
         if (auto f = GetProcAddress(xi, (LPCSTR)100)) getPad = (PadFn)(void*)f;
