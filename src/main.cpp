@@ -118,6 +118,8 @@ static int btnH = 72, bThick = 4, bGlow = 5, bSel, hintPad = 34, hintMask[5] = {
 static float holdP;
 static int menuX, menuY, tabStyle, tabColor, arrows = 1, counter = 1, cdMs = 300, chMs = 300, ldMs = 280, lhMs = 280, coverD, coverH;
 static float transC;
+static int detH = 345, detColour, detAlpha = 72;
+static float barFade = 1;
 static POINT curAt;
 static float openP;
 static bool needScroll;
@@ -480,9 +482,9 @@ static void hintBar(float W) {
     if (!barStyle) return;
     ID2D1SolidColorBrush* b = 0; rt->CreateSolidColorBrush(D2D1::ColorF(0, barStyle == 2 ? 1.f : barStyle == 3 ? .55f : 0.f), &b);
     D2D1_RECT_F r = {0, 1080.f - barH, W, 1080};
-    if (barStyle == 1) drawBlur(W, r);
+    if (barStyle == 1 && barFade > .5f) drawBlur(W, r);
     if (barStyle == 1 && barTone && b) { b->SetColor(D2D1::ColorF(barTone > 0 ? 0xffffff : 0, std::abs(barTone) / 100.f)); rt->FillRectangle(r, b); b->SetColor(D2D1::ColorF(0, 0.f)); }
-    if (b) rt->FillRectangle(r, b);
+    if (b) { b->SetOpacity(barFade); rt->FillRectangle(r, b); b->SetOpacity(1); }
     drop(b);
 }
 static ULONGLONG unixNow() {
@@ -579,7 +581,7 @@ static const Opt opts[] = {
     {L"Play text offset",L"playoff",&playOff,-100,100,2,4,0}, {L"Aero side buttons",L"btnaero",&btnAero,0,1,1,4,onNames}, {L"Title below cover",L"showtitle",&showTitle,0,1,1,4,onNames}, {L"Play details below cover",L"showplayed",&showPlayed,0,1,1,4,onNames}, {L"Cover list bottom margin",L"marginb",&marB,40,260,4,4,0}, {L"Cover list left margin",L"marginl",&marL,0,240,4,4,0}, {L"Cover list right margin",L"marginr",&marR,0,240,4,4,0}, {L"Mirror distance",L"mirrorgap",&mirGap,0,60,2,4,0}, {L"Performance overlay hotkey (RTSS)",L"osdkey",&osdKey,0,3,1,4,osdNames}, {L"Hint bar on main screen",L"mainhints",&mainHints,0,1,1,4,onNames},
     {L"Button top highlight",L"topline",&topLine,0,1,1,4,onNames}, {L"Play button glow",L"playglow",&playGlow,0,1,1,4,glowModes}, {L"Aero stat boxes",L"stataero",&statAero,0,1,1,4,onNames}, {L"Stat boxes above Play",L"showtime",&showTime,0,1,1,4,onNames}, {L"Button highlight %",L"hialpha",&hiAlpha,0,100,5,4,0}, {L"Button shadow %",L"loalpha",&loAlpha,0,100,5,4,0}, {L"Sharp highlight edge",L"hisharp",&hiSharp,0,1,1,4,onNames}, {L"Genre below cover",L"showgenre",&showGenre,0,1,1,4,onNames}, {L"Left edge of logo and buttons",L"contentx",&contentX,16,200,4,4,0}, {L"Letter spacing under logo",L"linespace",&lineSpace,0,14,1,4,0}, {L"Capitals under logo",L"linecaps",&lineCaps,0,1,1,4,onNames}, {L"Age rating box",L"showage",&showAge,0,1,1,4,onNames}, {L"Age rating system",L"agemode",&ageMode,0,1,1,4,ageNames}, {L"Use custom offsets",L"shifton",&shiftOn,0,1,1,4,onNames}, {L"Logo X",L"logox",&logoDX,-60,800,4,4,0}, {L"Logo Y",L"logoy",&logoDY,-300,200,4,4,0},
     {L"Developer line X",L"subx",&subDX,-60,800,4,4,0}, {L"Developer line Y",L"suby",&subDY,-300,200,4,4,0}, {L"Stat boxes X",L"statx",&statDX,-60,800,4,4,0}, {L"Stat boxes Y",L"staty",&statDY,-300,200,4,4,0},
-    {L"Line under logo",L"submode",&subMode,0,1,1,4,subNames}, {L"Title side margin",L"titlemx",&titleMX,-60,200,4,4,0}, {L"Title top margin",L"titlemy",&titleMY,-30,80,2,4,0}, {L"Title to details gap",L"titlegap",&titleGap,-10,60,2,4,0},
+    {L"Details bar height",L"deth",&detH,160,520,15,4,0}, {L"Details bar colour",L"detcolor",&detColour,0,7,1,4,boxNames}, {L"Details bar opacity %",L"detalpha",&detAlpha,0,100,5,4,0}, {L"Line under logo",L"submode",&subMode,0,1,1,4,subNames}, {L"Title side margin",L"titlemx",&titleMX,-60,200,4,4,0}, {L"Title top margin",L"titlemy",&titleMY,-30,80,2,4,0}, {L"Title to details gap",L"titlegap",&titleGap,-10,60,2,4,0},
     {L"Play triangle size %",L"trisize",&triSize,50,200,5,4,0}, {L"Triangle to text",L"trigap",&triGap,0,60,2,4,0}, {L"Aero button brightness",L"aerotone",&aeroTone,-80,80,5,4,0}, {L"Aero follows left gradient",L"aeroleft",&aeroLeft,0,1,1,4,onNames},
     {L"Small button size",L"smsize",&smSize,36,120,3,4,0}, {L"Gap between small buttons",L"smgap",&smGap,0,60,2,4,0}, {L"Gap after Play button",L"playgap",&playGap,0,80,2,4,0}, {L"Small button icon size %",L"iconsm",&iconSize,50,170,5,4,0},
     {L"Small button colour",L"smcolor",&smColor,0,7,1,4,boxNames}, {L"Small button opacity %",L"smalpha",&smAlpha,0,100,5,4,0}, {L"Small button outline",L"smline",&smLine,0,1,1,4,onNames},
@@ -646,7 +648,7 @@ static const Group groups[] = {
     {2, L"Game info", L"#Logo logo logosize submode #Placement contentx shifton logox logoy subx suby statx staty #Line under logo linespace linecaps showage agemode #Under cover showtitle showplayed showgenre titlemx titlemy titlegap #Above buttons showtime stataero stcolor stalpha"},
     {2, L"Buttons", L"#Play btnw btnh btnround playoff trisize trigap playgap #Small buttons smsize smgap iconsm smcolor smalpha smline #Selector bselcolor bthick btngap bglow playglow #Highlight topline hialpha loalpha hisharp #Aero playaero btnaero aerotone aeroleft"},
     {2, L"Hint bar", L"#Bar mainhints barstyle barheight bartone bargloss barline #Text hintedge hintpad iconsize hintsize hintbold hintcaps hintshadow #Show h0 h1 h2 h3 h4"},
-    {2, L"Details page", L"cardaero cardtone cardgrad"},
+    {2, L"Details page", L"#Bar deth detcolor detalpha cardaero cardtone cardgrad"},
     {2, L"Media player", L"playeraero cardx cardy playersize"},
     {3, L"Scrolling", L"scmode scms q0 c0"}, {3, L"Background", L"bgstyle bgms q1 c1"}, {3, L"Logo", L"lgstyle lgms q2 c2"}, {3, L"Menus", L"mnms q3 c3"},
     {3, L"Cover picture", L"imgms q6 c6"}, {3, L"To details", L"covd cdms c7 ldms c8"}, {3, L"To home", L"covh chms c9 lhms c10"},
@@ -856,7 +858,7 @@ static float glide(float p, int toCurve, int homeCurve) {
 }
 static float rowTop(float W) {
     float home = coverBase() - 50 - ((W - marL - marR + spacing) / columns - spacing) * tallRatio[tallAR] - btnH;
-    return home + (648 - btnH - home) * glide(trans, 8, 10);
+    return home + (1080 - barH - detH - 34 - btnH - home) * glide(trans, 8, 10);
 }
 static float genreHeight() { return 29.f * styles[2].size / 100.f; }
 static void ringAround(ID2D1SolidColorBrush* b, D2D1_RECT_F r, float rad, int gap, int th, int gl, int colour, float fade_, bool ring) {
@@ -875,24 +877,31 @@ static void ringAround(ID2D1SolidColorBrush* b, D2D1_RECT_F r, float rad, int ga
 }
 static void spacedText(wstring t, float size, UINT32 colour, float x, float y, float spacing, bool caps, float alpha = 1);
 static void drawCards(float W, float e, ID2D1SolidColorBrush* b) {
-    const float T = rowTop(W) + btnH + 34 + (1 - e) * 420, B = 1080.f - barH;
-    const D2D1_RECT_F r = {0, T, W, B + (1 - e) * 420};
+    const float low = 1080.f - barH, T = low - detH;
+    const D2D1_RECT_F r = {0, low + (T - low) * e, W, 1080 + (low - 1080) * e};     // hint bar -> details bar
+    const UINT32 from = 0, to = boxColour(detColour);
+    const float a0 = barStyle == 2 ? 1.f : barStyle == 3 ? .55f : .2f, alpha = a0 + (detAlpha / 100.f - a0) * e;
+    UINT32 c = 0;
+    for (int sh = 16; sh >= 0; sh -= 8) { const int x0 = from >> sh & 255, x1 = to >> sh & 255; c |= (UINT32)(x0 + (x1 - x0) * e) << sh; }
     if (cardAero) aeroFill(W, {r, 0, 0}, cardTone, cardGrad != 0, false);
-    else { b->SetColor(D2D1::ColorF(0x0c0e12, .72f * e)); rt->FillRectangle(r, b); }
-    b->SetColor(D2D1::ColorF(1, 1, 1, .22f)); rt->FillRectangle({0, T, W, T + 1}, b);
+    b->SetColor(D2D1::ColorF(c, alpha)); rt->FillRectangle(r, b);
+    b->SetColor(D2D1::ColorF(1, 1, 1, .22f * e)); rt->FillRectangle({0, r.top, W, r.top + 1}, b);
+    const float show = std::max(0.f, e * 2 - 1);             // contents appear in the second half
+    if (show <= 0) return;
     const wstring info = played(sel); const size_t cut = info.find(L"  \u2022  ");
     const wstring heads[] = {L"PLAY TIME", L"LAST PLAYED", L"CRITIC", L"USERS"};
     const wstring vals[] = {info.substr(7, cut - 7), info.substr(cut + 5), get(sel, L"critic", L""), get(sel, L"score", L"")};
     float x = (float)contentX;
     for (int i = 0; i < 4; i++) {
         if (vals[i].empty()) continue;
-        fam = 9; spacedText(heads[i], 13, 0x9aa0a6, x, T + 30, 2, true);
-        fam = 10; text(vals[i], 28, true, 0xffffff, {x, T + 56, x + 320, T + 100});
+        fam = 9; spacedText(heads[i], 13, 0x9aa0a6, x, r.top + 24, 2, true, show);
+        fam = 10; text(vals[i], 28, true, 0xffffff, {x, r.top + 48, x + 320, r.top + 92}, show);
         fam = 0; x += i == 1 ? 260.f : i == 0 ? 180.f : 110.f;
     }
-    const D2D1_RECT_F area = {std::max(x + 30, W * .45f), T + 28, W - 60, B - 20};
+    const D2D1_RECT_F area = {(float)contentX, r.top + 108, contentX + W * .58f, r.bottom - 14};
+    if (area.bottom <= area.top) return;
     rt->PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_ALIASED);
-    text(games[sel].f[7], 19, false, 0xdde1e6, {area.left, area.top - descScroll, area.right, area.top - descScroll + 3000});
+    text(games[sel].f[7], 19, false, 0xdde1e6, {area.left, area.top - descScroll, area.right, area.top - descScroll + 3000}, show);
     rt->PopAxisAlignedClip();
 }
 static UINT32 pickColour(int i) { const UINT32 c[] = {0xffffff, accent, 0xff92bd, 0xe3c04f, 0x4fa3ff}; return c[i]; }
@@ -1436,7 +1445,9 @@ static void paint(RECT dirty) {
             hintsRight(W, {{Btn::B, L"Back", -1}});
         } else {
             const float step = (W - marL - marR + spacing) / columns, cw = step - spacing, ch = cw * tallRatio[tallAR], y = coverBase() - ch;
+            barFade = glide(transC, 7, 9) > 0 ? glide(transC, 7, 9) : 1;     // a fresh hint bar fades in
             if (mainHints || state == DETAILS) hintBar(W);
+            barFade = 1;
             const float e = glide(transC, 7, 9), botK = detGrad ? 1.f : 1 - e;
             drawShade(W, botK, detLeft ? 1.f : 1 - e);
             if (botK < 1) box({0, 1080.f - barH, W, 1080}, 0, shade / 100.f * .95f * (1 - botK));
@@ -1472,9 +1483,8 @@ static void paint(RECT dirty) {
                 }
                 D2D1_ROUNDED_RECT rr = {r, (float)corner, (float)corner};
                 if (gi >= n) {                       // restart card: tiny image stretched = blur
-                    aeroFill(W, rr, aeroTone, aeroLeft != 0);
-                    b->SetColor(D2D1::ColorF(0xffffff));
-                    text(L"\u21BB", 90, false, 0xffffff, {r.left + cw / 2 - 36, r.top + ch / 2 - 65, r.right, r.bottom});
+                    b->SetColor(D2D1::ColorF(0xffffff, .5f)); rt->FillRoundedRectangle(rr, b);
+                    text(L"\u21BB", 90, false, 0x202020, {r.left + cw / 2 - 36, r.top + ch / 2 - 65, r.right, r.bottom});
                     return;
                 }
                 float mix = !wide ? 0 : i == wCur ? ease(6, ip) : i == wOld ? 1 - ease(6, ip) : 0;
@@ -1525,7 +1535,7 @@ static void paint(RECT dirty) {
                 else ringAround(b, q, std::min((float)btnRound, (q.bottom - q.top) / 2), btnGap, bThick, bGlow, bSel, 1 - m);
             }
             if (m > 0) ringAround(b, btnRect(state == DETAILS ? item : 0, by0), state == DETAILS && item ? std::min((float)btnRound, smSize / 2.f) : pr, btnGap, bThick, bGlow, bSel, m);
-            float ly = rowTop(W) - 32 - genreHeight() - (showTime ? 100 : 0); fam = 1;
+            float ly = rowTop(W) - 32 - genreHeight() - (showTime ? 100 * (1 - glide(trans, 8, 10)) : 0); fam = 1;
             const D2D1_MATRIX_3X2_F o3 = nudge_(rt, statDX, statDY);
             const float fold = 1 - glide(trans, 8, 10);
             { D2D1_MATRIX_3X2_F now_; rt->GetTransform(&now_); rt->SetTransform(D2D1::Matrix3x2F::Scale(1, fold, {0, rowTop(W) - 20}) * now_); }
