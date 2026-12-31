@@ -33,11 +33,13 @@ static IWICImagingFactory* wic;
 static ID2D1HwndRenderTarget* rt;
 static ID2D1Bitmap* bg;
 static int bgFor = -1;
-enum State { BROWSE, DETAILS, MENU, LAUNCHING, PLAYING, SETTINGS, UPDATE, OPTIONS, EDIT, SCRAPE, SEARCH, FILTER, INGAME, EMU };
+enum State { BROWSE, DETAILS, MENU, LAUNCHING, PLAYING, SETTINGS, UPDATE, OPTIONS, EDIT, SCRAPE, SEARCH, FILTER, INGAME, EMU, SWITCH, TASKS };
 static int bgMode = 1, bgHeight = 75, glow = 5, thick = 4, showLogo = 1;
 static ULONGLONG wideAt;
 static int spacing = 16;
 static int scCurve = 0, scMs = 250, bgStyle, bgCurve = 1, bgMs = 450, lgStyle, lgCurve = 2, lgMs = 250, mnCurve = 3, mnMs = 140, artMs = 180;
+static int barAlpha = 100, detStyle;
+static const wchar_t* detStyleNames[] = {L"Bar", L"Cards"};
 static int btnW = 330, btnRound = 36, zone = -1, mirSel, mirAll, barStyle = 3, barH = 53, iconPct = 100, hintSize = 20, hintBold;
 static float selFrom, selTo, selP = 1, camFrom, camTo, camP = 1;
 static const wchar_t* bgNames[] = {L"Fade", L"Zoom fade"};
@@ -107,6 +109,7 @@ static UINT32 fromHsv(float h, float s_, float v) {
     return c(5) << 16 | c(3) << 8 | c(1);
 }
 static State state = BROWSE;
+static bool inOverlay() { return state == INGAME || state == SWITCH || state == TASKS; }
 static float cam, selX, fade = 1, page = 1;
 static ULONGLONG moved, launched, seen;
 static int item;
@@ -459,11 +462,11 @@ static void coverRects(ID2D1Bitmap* m, float W, D2D1_RECT_F& src, D2D1_RECT_F& d
     const float sc = std::max(W / z.width, 1080 / z.height), cw = W / sc, ch = 1080 / sc, x = (z.width - cw) / 2, y = (z.height - ch) / 2;
     src = {x, y, x + cw, y + ch}; dst = {0, 0, W, 1080};
 }
-static void drawBlur(float W, D2D1_RECT_F clip) {
+static void drawBlur(float W, D2D1_RECT_F clip, float alpha = 1) {
     rt->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
     D2D1_RECT_F src, dst;
-    if (prevBlur && fade < 1) { coverRects(prevBlur, W, src, dst); rt->DrawBitmap(prevBlur, dst, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src); }
-    if (blurBg) { coverRects(blurBg, W, src, dst); rt->DrawBitmap(blurBg, dst, std::min(1.f, ease(1, fade)), D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src); }
+    if (prevBlur && fade < 1) { coverRects(prevBlur, W, src, dst); rt->DrawBitmap(prevBlur, dst, alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src); }
+    if (blurBg) { coverRects(blurBg, W, src, dst); rt->DrawBitmap(blurBg, dst, alpha * std::min(1.f, ease(1, fade)), D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src); }
     rt->PopAxisAlignedClip();
 }
 static void aeroTop(float W);
@@ -471,20 +474,20 @@ static void aeroTop(float W) {
     if (barStyle != 1) return;
     float top = 1080.f - barH;
     ID2D1GradientStopCollection* st = 0; ID2D1LinearGradientBrush* gr = 0; ID2D1SolidColorBrush* b = 0;
-    D2D1_GRADIENT_STOP stops[2] = {{0, D2D1::ColorF(1, 1, 1, barGloss / 100.f)}, {1, D2D1::ColorF(1, 1, 1, 0)}};
+    D2D1_GRADIENT_STOP stops[2] = {{0, D2D1::ColorF(1, 1, 1, barGloss / 100.f * barAlpha / 100.f)}, {1, D2D1::ColorF(1, 1, 1, 0)}};
     if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &st)) &&
         SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({0, top}, {0, top + barH / 2.f}), st, &gr)))
         rt->FillRectangle({0, top, W, top + barH / 2.f}, gr);
-    if (barLine && SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, .28f), &b))) rt->FillRectangle({0, top, W, top + 1}, b);
+    if (barLine && SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, .28f * barAlpha / 100.f), &b))) rt->FillRectangle({0, top, W, top + 1}, b);
     drop(gr); drop(st); drop(b);
 }
 static void hintBar(float W) {
     if (!barStyle) return;
     ID2D1SolidColorBrush* b = 0; rt->CreateSolidColorBrush(D2D1::ColorF(0, barStyle == 2 ? 1.f : barStyle == 3 ? .55f : 0.f), &b);
     D2D1_RECT_F r = {0, 1080.f - barH, W, 1080};
-    if (barStyle == 1 && barFade > .5f) drawBlur(W, r);
-    if (barStyle == 1 && barTone && b) { b->SetColor(D2D1::ColorF(barTone > 0 ? 0xffffff : 0, std::abs(barTone) / 100.f)); rt->FillRectangle(r, b); b->SetColor(D2D1::ColorF(0, 0.f)); }
-    if (b) { b->SetOpacity(barFade); rt->FillRectangle(r, b); b->SetOpacity(1); }
+    if (barStyle == 1 && barFade > .5f) drawBlur(W, r, barAlpha / 100.f);
+    if (barStyle == 1 && barTone && b) { b->SetColor(D2D1::ColorF(barTone > 0 ? 0xffffff : 0, std::abs(barTone) / 100.f * barAlpha / 100.f)); rt->FillRectangle(r, b); b->SetColor(D2D1::ColorF(0, 0.f)); }
+    if (b) { b->SetOpacity(barFade * barAlpha / 100.f); rt->FillRectangle(r, b); b->SetOpacity(1); }
     drop(b);
 }
 static ULONGLONG unixNow() {
@@ -581,7 +584,7 @@ static const Opt opts[] = {
     {L"Play text offset",L"playoff",&playOff,-100,100,2,4,0}, {L"Aero side buttons",L"btnaero",&btnAero,0,1,1,4,onNames}, {L"Title below cover",L"showtitle",&showTitle,0,1,1,4,onNames}, {L"Play details below cover",L"showplayed",&showPlayed,0,1,1,4,onNames}, {L"Cover list bottom margin",L"marginb",&marB,40,260,4,4,0}, {L"Cover list left margin",L"marginl",&marL,0,240,4,4,0}, {L"Cover list right margin",L"marginr",&marR,0,240,4,4,0}, {L"Mirror distance",L"mirrorgap",&mirGap,0,60,2,4,0}, {L"Performance overlay hotkey (RTSS)",L"osdkey",&osdKey,0,3,1,4,osdNames}, {L"Hint bar on main screen",L"mainhints",&mainHints,0,1,1,4,onNames},
     {L"Button top highlight",L"topline",&topLine,0,1,1,4,onNames}, {L"Play button glow",L"playglow",&playGlow,0,1,1,4,glowModes}, {L"Aero stat boxes",L"stataero",&statAero,0,1,1,4,onNames}, {L"Stat boxes above Play",L"showtime",&showTime,0,1,1,4,onNames}, {L"Button highlight %",L"hialpha",&hiAlpha,0,100,5,4,0}, {L"Button shadow %",L"loalpha",&loAlpha,0,100,5,4,0}, {L"Sharp highlight edge",L"hisharp",&hiSharp,0,1,1,4,onNames}, {L"Genre below cover",L"showgenre",&showGenre,0,1,1,4,onNames}, {L"Left edge of logo and buttons",L"contentx",&contentX,16,200,4,4,0}, {L"Letter spacing under logo",L"linespace",&lineSpace,0,14,1,4,0}, {L"Capitals under logo",L"linecaps",&lineCaps,0,1,1,4,onNames}, {L"Age rating box",L"showage",&showAge,0,1,1,4,onNames}, {L"Age rating system",L"agemode",&ageMode,0,1,1,4,ageNames}, {L"Use custom offsets",L"shifton",&shiftOn,0,1,1,4,onNames}, {L"Logo X",L"logox",&logoDX,-60,800,4,4,0}, {L"Logo Y",L"logoy",&logoDY,-300,200,4,4,0},
     {L"Developer line X",L"subx",&subDX,-60,800,4,4,0}, {L"Developer line Y",L"suby",&subDY,-300,200,4,4,0}, {L"Stat boxes X",L"statx",&statDX,-60,800,4,4,0}, {L"Stat boxes Y",L"staty",&statDY,-300,200,4,4,0},
-    {L"Details bar height",L"deth",&detH,160,520,15,4,0}, {L"Details bar colour",L"detcolor",&detColour,0,7,1,4,boxNames}, {L"Details bar opacity %",L"detalpha",&detAlpha,0,100,5,4,0}, {L"Line under logo",L"submode",&subMode,0,1,1,4,subNames}, {L"Title side margin",L"titlemx",&titleMX,-60,200,4,4,0}, {L"Title top margin",L"titlemy",&titleMY,-30,80,2,4,0}, {L"Title to details gap",L"titlegap",&titleGap,-10,60,2,4,0},
+    {L"Details layout",L"detstyle",&detStyle,0,1,1,4,detStyleNames}, {L"Details bar height",L"deth",&detH,160,520,15,4,0}, {L"Details bar colour",L"detcolor",&detColour,0,7,1,4,boxNames}, {L"Details bar opacity %",L"detalpha",&detAlpha,0,100,5,4,0}, {L"Line under logo",L"submode",&subMode,0,1,1,4,subNames}, {L"Title side margin",L"titlemx",&titleMX,-60,200,4,4,0}, {L"Title top margin",L"titlemy",&titleMY,-30,80,2,4,0}, {L"Title to details gap",L"titlegap",&titleGap,-10,60,2,4,0},
     {L"Play triangle size %",L"trisize",&triSize,50,200,5,4,0}, {L"Triangle to text",L"trigap",&triGap,0,60,2,4,0}, {L"Aero button brightness",L"aerotone",&aeroTone,-80,80,5,4,0}, {L"Aero follows left gradient",L"aeroleft",&aeroLeft,0,1,1,4,onNames},
     {L"Small button size",L"smsize",&smSize,36,120,3,4,0}, {L"Gap between small buttons",L"smgap",&smGap,0,60,2,4,0}, {L"Gap after Play button",L"playgap",&playGap,0,80,2,4,0}, {L"Small button icon size %",L"iconsm",&iconSize,50,170,5,4,0},
     {L"Small button colour",L"smcolor",&smColor,0,7,1,4,boxNames}, {L"Small button opacity %",L"smalpha",&smAlpha,0,100,5,4,0}, {L"Small button outline",L"smline",&smLine,0,1,1,4,onNames},
@@ -589,6 +592,7 @@ static const Opt opts[] = {
     {L"Aero brightness",L"bartone",&barTone,-80,80,5,5,0}, {L"Aero white fade %",L"bargloss",&barGloss,0,60,2,5,0}, {L"Aero top line",L"barline",&barLine,0,1,1,5,onNames}, {L"Show Menu",L"h0",&hintMask[0],0,1,1,5,onNames}, {L"Show Play",L"h1",&hintMask[1],0,1,1,5,onNames}, {L"Show Details",L"h2",&hintMask[2],0,1,1,5,onNames}, {L"Show Jump",L"h3",&hintMask[3],0,1,1,5,onNames}, {L"Show Options",L"h4",&hintMask[4],0,1,1,5,onNames},
     {L"Hint screen margin",L"hintedge",&hintEdge,0,160,4,5,0}, {L"Hint padding",L"hintpad",&hintPad,8,80,2,5,0}, {L"Hold ring size %",L"ringsize",&ringSize,60,180,5,5,0}, {L"Hold ring thickness",L"ringw",&ringW,2,12,1,5,0}, {L"Hold ring outline",L"ringline",&ringLine,0,4,1,5,0},
     {L"Background",L"barstyle",&barStyle,0,3,1,5,barNames},
+    {L"Background opacity %",L"baralpha",&barAlpha,0,100,5,5,0},
     {L"Height",L"barheight",&barH,40,100,3,5,0},
     {L"Icon size %",L"iconsize",&iconPct,60,180,10,5,0},
     {L"Text size",L"hintsize",&hintSize,12,34,1,5,0},
@@ -647,8 +651,8 @@ static const Group groups[] = {
     {1, L"Menus", L"#Look setbg menusel setsel ctlcolor #Settings tabs tabstyle tabcolor #Settings rows settext setrow setgap arrows counter #Main menu menux menuy #Hold ring ringsize ringw ringline"},
     {2, L"Game info", L"#Logo logo logosize submode #Placement contentx shifton logox logoy subx suby statx staty #Line under logo linespace linecaps showage agemode #Under cover showtitle showplayed showgenre titlemx titlemy titlegap #Above buttons showtime stataero stcolor stalpha"},
     {2, L"Buttons", L"#Play btnw btnh btnround playoff trisize trigap playgap #Small buttons smsize smgap iconsm smcolor smalpha smline #Selector bselcolor bthick btngap bglow playglow #Highlight topline hialpha loalpha hisharp #Aero playaero btnaero aerotone aeroleft"},
-    {2, L"Hint bar", L"#Bar mainhints barstyle barheight bartone bargloss barline #Text hintedge hintpad iconsize hintsize hintbold hintcaps hintshadow #Show h0 h1 h2 h3 h4"},
-    {2, L"Details page", L"#Bar deth detcolor detalpha cardaero cardtone cardgrad"},
+    {2, L"Hint bar", L"#Bar mainhints barstyle baralpha barheight bartone bargloss barline #Text hintedge hintpad iconsize hintsize hintbold hintcaps hintshadow #Show h0 h1 h2 h3 h4"},
+    {2, L"Details page", L"#Layout detstyle #Bar deth detcolor detalpha cardaero cardtone cardgrad"},
     {2, L"Media player", L"playeraero cardx cardy playersize"},
     {3, L"Scrolling", L"scmode scms q0 c0"}, {3, L"Background", L"bgstyle bgms q1 c1"}, {3, L"Logo", L"lgstyle lgms q2 c2"}, {3, L"Menus", L"mnms q3 c3"},
     {3, L"Cover picture", L"imgms q6 c6"}, {3, L"To details", L"covd cdms c7 ldms c8"}, {3, L"To home", L"covh chms c9 lhms c10"},
@@ -876,11 +880,44 @@ static void ringAround(ID2D1SolidColorBrush* b, D2D1_RECT_F r, float rad, int ga
     b->SetColor(D2D1::ColorF(sc[colour], fade_)); if (ring) rt->DrawRoundedRectangle(at(base, 0, 0), b, (float)th);
 }
 static void spacedText(wstring t, float size, UINT32 colour, float x, float y, float spacing, bool caps, float alpha = 1);
+// Details as separate rounded cards that rise from below; the hint bar stays as it is.
+static void drawSplitCards(float W, float e, ID2D1SolidColorBrush* b) {
+    const float rise = (1 - e) * (detH + barH), show = std::max(0.f, std::min(1.f, e * 2 - .6f));
+    const float T = 1080.f - barH - detH + rise, B = 1080.f - barH - 14 + rise, rad = (float)std::max(8, corner);
+    auto card = [&](D2D1_RECT_F r) {
+        const D2D1_ROUNDED_RECT q = {r, rad, rad};
+        if (cardAero) aeroFill(W, q, cardTone, cardGrad != 0, false);
+        b->SetColor(D2D1::ColorF(boxColour(detColour), detAlpha / 100.f)); rt->FillRoundedRectangle(q, b);
+        b->SetColor(D2D1::ColorF(1, 1, 1, .22f)); rt->DrawRoundedRectangle(q, b, 1);
+    };
+    const wstring info = played(sel); const size_t cut = info.find(L"  \u2022  ");
+    const wstring heads[] = {L"PLAY TIME", L"LAST PLAYED", L"CRITIC", L"USERS"};
+    const wstring vals[] = {info.substr(7, cut - 7), info.substr(cut + 5), get(sel, L"critic", L""), get(sel, L"score", L"")};
+    float x = (float)contentX;
+    for (int i = 0; i < 4; i++) {
+        if (vals[i].empty()) continue;
+        fam = 10; const float vw = textWidth(vals[i], 28, true); fam = 9;
+        const float w = std::max(150.f, std::max(vw, textWidth(heads[i], 13, true) + heads[i].size() * 2) + 44);
+        card({x, T, x + w, T + 92});
+        fam = 9; spacedText(heads[i], 13, 0xb4b8bf, x + 20, T + 15, 2, true, show);
+        fam = 10; text(vals[i], 28, true, 0xffffff, {x + 20, T + 40, x + w + 20, T + 86}, show);
+        x += w + 14;
+    }
+    fam = 0;
+    const D2D1_RECT_F r = {(float)contentX, T + 106, contentX + W * .62f, B};
+    if (r.bottom - r.top < 40 || games[sel].f[7].empty()) return;
+    card(r);
+    const D2D1_RECT_F area = {r.left + 22, r.top + 14, r.right - 22, r.bottom - 14};
+    rt->PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_ALIASED);
+    text(games[sel].f[7], 19, false, 0xdde1e6, {area.left, area.top - descScroll, area.right, area.top - descScroll + 3000}, show);
+    rt->PopAxisAlignedClip();
+}
 static void drawCards(float W, float e, ID2D1SolidColorBrush* b) {
+    if (detStyle == 1) { drawSplitCards(W, e, b); return; }
     const float low = 1080.f - barH, T = low - detH;
     const D2D1_RECT_F r = {0, low + (T - low) * e, W, 1080 + (low - 1080) * e};     // hint bar -> details bar
     const UINT32 from = 0, to = boxColour(detColour);
-    const float a0 = barStyle == 2 ? 1.f : barStyle == 3 ? .55f : .2f, alpha = a0 + (detAlpha / 100.f - a0) * e;
+    const float a0 = (barStyle == 2 ? 1.f : barStyle == 3 ? .55f : .2f) * barAlpha / 100.f, alpha = a0 + (detAlpha / 100.f - a0) * e;
     UINT32 c = 0;
     for (int sh = 16; sh >= 0; sh -= 8) { const int x0 = from >> sh & 255, x1 = to >> sh & 255; c |= (UINT32)(x0 + (x1 - x0) * e) << sh; }
     if (cardAero) aeroFill(W, {r, 0, 0}, cardTone, cardGrad != 0, false);
@@ -935,6 +972,7 @@ static const wchar_t* describe(const wchar_t* key) {
         {L"hintpad", L"Space between button hints."}, {L"submode", L"What shows under the game logo."}, {L"aerotone", L"Lightens or darkens aero buttons."},
         {L"maxcover", L"Larger downloads are scaled down to this width."}, {L"maxbg", L"Larger backgrounds are scaled down to this width."},
         {L"detgrad", L"Keeps the bottom gradient on the details page."}, {L"detleft", L"Keeps the left gradient on the details page."}, {L"cardaero", L"Frosted look for the details cards."},
+        {L"baralpha", L"How solid the hint bar background is. 100 is the normal look."}, {L"detstyle", L"One bar across the bottom, or separate cards."},
         {L"telem", L"Which text the rows below change."}, {L"tvar", L"Weight or width offered by the font."}, {L"scmode", L"Classic easing, or your own curve."}};
     auto i = d.find(key ? key : L"");
     return i != d.end() ? i->second : L"";
@@ -1141,8 +1179,10 @@ static void freeze(HWND w) {                  // a paused game cannot read the c
 static std::vector<BYTE> shot;
 static ID2D1Bitmap* shotBmp;
 struct MenuItem { const wchar_t *label, *mark; int act; };
+static HWND awayWnd, cameFrom;            // window picked in the switcher / the one to go back to
+static void openSwitcher(), openTasks(), leaveTo(HWND);
 static std::vector<MenuItem> menuItems() {
-    if (state == INGAME) return {{L"Resume", L"\u25B6", 0}, {L"Minimize", L"\u2014", 5}, {L"Return to launcher", L"\u2302", 7}, {L"Performance overlay", L"\u2261", 8}, {L"Exit game", L"\u2715", 9}};
+    if (state == INGAME) return {{L"Resume", L"\u25B6", 0}, {L"Switch window", L"\u25A4", 11}, {L"Task manager", L"\u2263", 12}, {L"Minimize", L"\u2014", 5}, {L"Return to launcher", L"\u2302", 7}, {L"Performance overlay", L"\u2261", 8}, {L"Exit game", L"\u2715", 9}};
     std::vector<MenuItem> v = {{L"Settings", L"\u2699", 1}, {L"Update metadata", L"\u21BB", 2}, {L"Add game", L"\u002B", 3}, {L"Scan games folder", L"\u2315", 4}, {L"Minimize", L"\u2014", 5}, {L"Exit launcher", L"\u21E5", 6}};
     v.insert(v.begin() + 4, {L"Emulators", L"\u25A3", 10});
     if (IsWindow(gameWnd)) v.insert(v.begin(), {L"Resume game", L"\u25B6", 0});
@@ -1162,7 +1202,9 @@ static void openOverlay() {                  // one small screenshot is all it k
     HWND front = GetForegroundWindow(); wchar_t cls[32] = L"";
     if (front) GetClassNameW(front, cls, 32);
     const bool shell = !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd");
-    if (front && front != win && !shell) gameWnd = front;        // games may recreate their window
+    cameFrom = 0;
+    if (front && front == awayWnd && front != gameWnd && IsWindow(gameWnd)) cameFrom = front;   // keep the game
+    else if (front && front != win && !shell) gameWnd = front;        // games may recreate their window
     else if (!IsWindow(gameWnd)) gameWnd = 0;
     fromDesktop = !gameWnd || IsIconic(gameWnd) || shell;
     const int sw = ultraLight ? 96 : 192, sh = sw * 9 / 16;
@@ -1193,6 +1235,8 @@ static void openOverlay() {                  // one small screenshot is all it k
     
 }
 static void menuAct(int act) {
+    if (act == 11) { openSwitcher(); return; }      // the game stays paused behind these two
+    if (act == 12) { openTasks(); return; }
     thaw();
     if (act == 0) { if (state == INGAME || IsWindow(gameWnd)) { ShowWindow(gameWnd, IsIconic(gameWnd) ? SW_RESTORE : SW_SHOW); backToGame(); } }
     else if (act == 1) go(SETTINGS);
@@ -1256,7 +1300,13 @@ static float centred(const wstring& t, const wchar_t* family, float size, UINT32
     }
     drop(br); drop(l); drop(f); return tm.width;
 }
+static void leaveTo(HWND to) {
+    thaw(); state = PLAYING; onTop(false); drop(shotBmp); shot.clear(); mediaTitle.clear();
+    ShowWindow(to, IsIconic(to) ? SW_RESTORE : SW_SHOW);
+    ShowWindow(win, SW_MINIMIZE); freeArt(); takeFocus(to);
+}
 static void dismissOverlay() {
+    if (cameFrom && IsWindow(cameFrom)) { leaveTo(cameFrom); return; }
     if (!fromDesktop) { menuAct(0); return; }
     thaw(); state = PLAYING; onTop(false); drop(shotBmp); shot.clear(); ShowWindow(win, SW_MINIMIZE); freeArt();
 }
@@ -1351,6 +1401,12 @@ static void drawEmus(float W, ID2D1SolidColorBrush* b) {
     }
     hintsRight(W, {{Btn::X, L"Remove", -1}, {Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}});
 }
+#include "tasks.h"
+static void drawShot(float W) {
+    const bool small = shot.size() == 96 * 54 * 4;
+    if (!shotBmp && !shot.empty()) rt->CreateBitmap(D2D1::SizeU(small ? 96 : 192, small ? 54 : 108), shot.data(), small ? 384 : 768, D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)), &shotBmp);
+    if (shotBmp) rt->DrawBitmap(shotBmp, D2D1::RectF(0, 0, W, 1080));
+}
 static void paint(RECT dirty) {
     RECT rc; GetClientRect(win, &rc);
     // Software target: artwork stays in system memory, not in VRAM.
@@ -1370,7 +1426,7 @@ static void paint(RECT dirty) {
     rt->CreateSolidColorBrush(D2D1::ColorF(0, .5f), &b);
     auto box = [&](D2D1_RECT_F r, UINT32 rgb, float a) { b->SetColor(D2D1::ColorF(rgb, a)); rt->FillRectangle(r, b); };
     SYSTEMTIME t; GetLocalTime(&t); wchar_t clock[8]; wsprintfW(clock, L"%02d:%02d", t.wHour, t.wMinute);
-    if (state == INGAME || state == MENU) {}
+    if (inOverlay() || state == MENU) {}
     else if (games.empty()) text(L"No library.tsv found. Run export.ps1 in Playnite.", 32, false, 0xf5f5f5, {80, 80, W, 200});
     else {
         const Game& g = games[sel];
@@ -1450,7 +1506,7 @@ static void paint(RECT dirty) {
             barFade = 1;
             const float e = glide(transC, 7, 9), botK = detGrad ? 1.f : 1 - e;
             drawShade(W, botK, detLeft ? 1.f : 1 - e);
-            if (botK < 1) box({0, 1080.f - barH, W, 1080}, 0, shade / 100.f * .95f * (1 - botK));
+            if (botK < 1) box({0, 1080.f - barH, W, 1080}, 0, shade / 100.f * .95f * (1 - botK) * barAlpha / 100.f);
             
             int n = (int)games.size(), first = (int)std::floor(cam) - 1, last = first + columns + 3;
             if (!looping) { first = std::max(0, first); last = std::min(n, last); }
@@ -1606,8 +1662,7 @@ static void paint(RECT dirty) {
     if (state == MENU || state == INGAME) {
         const float px = -(1 - page) * 520;
         if (state == INGAME) {
-            if (!shotBmp && !shot.empty()) rt->CreateBitmap(D2D1::SizeU(shot.size() == 96 * 54 * 4 ? 96 : 192, shot.size() == 96 * 54 * 4 ? 54 : 108), shot.data(), shot.size() == 96 * 54 * 4 ? 384 : 768, D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)), &shotBmp);
-            if (shotBmp) rt->DrawBitmap(shotBmp, D2D1::RectF(0, 0, W, 1080));
+            drawShot(W);
         } else drawBlur(W, {0, 0, W, 1080});
         box({0, 0, W, 1080}, 0, .35f);
         panelBg(W, {px, 0, px + 520, 1080});
@@ -1704,6 +1759,12 @@ static void paint(RECT dirty) {
         }
         }
         hintsRight(W, {{Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}});
+    }
+    if (state == SWITCH || state == TASKS) {
+        drawShot(W);
+        box({0, 0, W, 1080}, 0, .55f);
+        fam = 0;
+        if (state == SWITCH) drawSwitcher(W, k, b); else drawTasks(W, b);
     }
     if (state == OPTIONS && !games.empty()) {
         drawBlur(W, {0, 0, W, 1080});
@@ -1837,7 +1898,7 @@ static void paint(RECT dirty) {
     if (state == SEARCH || state == FILTER) drawFinder(W, b);
     if (state == EMU) drawEmus(W, b);
     fam = 4;
-    if (state != LAUNCHING) {
+    if (state != LAUNCHING && state != SWITCH && state != TASKS) {
         wchar_t day[40] = L""; GetDateFormatEx(LOCALE_NAME_INVARIANT, 0, 0, clockYear ? L"ddd, MMM d, yyyy" : L"ddd, MMM d", day, 40, 0);
         const wstring parts[] = {clockRight ? wstring(clock) : wstring(day), clockRight ? wstring(day) : wstring(clock), weather};
         float cx_ = W - 60 + clockX;
@@ -2220,6 +2281,8 @@ static void resetAnimations() {
     redraw();
 }
 static void setTab(int d) { if (editCurve >= 0) { point = !point; redraw(); return; } if (editing) return;
+    if (state == TASKS) { taskPage(d); return; }
+    if (state == SWITCH) { switchNav(d, 0); return; }
     if (state == SETTINGS) { stab = (stab + d + 5) % 5; item = 0; aSel = 0; inRight = 0; slideSel = false; redraw(); return; }
     if (state != EDIT || editing || popup >= 0) return; tab = (tab + d + 4) % 4; item = 0; grab = false; if (tab == 3) readHsv(); redraw(); }
 static void nudge(int d) {
@@ -2227,6 +2290,8 @@ static void nudge(int d) {
     if (o.v) { *o.v = std::max(o.lo, std::min(o.hi, *o.v + d)); adjust(0); }
 }
 static void nav(int dx, int dy) {
+    if (state == SWITCH) { switchNav(dx, dy); return; }
+    if (state == TASKS) { taskNav(dx, dy); return; }
     if (state == EMU) { const int n = (int)emus.size() + 2; item = (item + dy + n) % n; redraw(); return; }
     if (picking) { const int n = (int)genres.size(); pickAt = (pickAt + dx + dy * 3 + n) % n; redraw(); return; }
     if ((state == MENU || state == INGAME) && dy) {
@@ -2322,6 +2387,8 @@ static void startUpdate() {
 static void resetAnimations();
 static void adjust(int);
 static void confirm() {
+    if (state == SWITCH) { switchPick(); return; }
+    if (state == TASKS) { endTask(); return; }
     if (state == EMU) { if (item >= (int)emus.size()) addEmu(item > (int)emus.size()); return; }
     if (picking) {
         wstring& v = games[sel].f[11]; wstring all = L", " + v + L",", key = L", " + genres[pickAt] + L",";
@@ -2405,7 +2472,7 @@ static void confirm() {
     }
     
 }
-static void back() { if (state == EMU) go(MENU); else if (picking) { picking = false; redraw(); } else if (state == INGAME) dismissOverlay(); else if ((state == SEARCH || state == FILTER) && games.empty()) { finderClear(); go(BROWSE); } else if (slideSel) { slideSel = false; redraw(); } else if (state == SETTINGS && inRight && editCurve < 0 && !editing) { inRight = 0; redraw(); } else if (state == UPDATE) { if (pickGames) { pickGames = 0; item = 7; redraw(); } else go(MENU); } else if (editCurve >= 0) { editCurve = -1; redraw(); } else if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
+static void back() { if (state == SWITCH) toOverlay(11); else if (state == TASKS) { if (!killPids.empty()) { killPids.clear(); redraw(); } else toOverlay(12); } else if (state == EMU) go(MENU); else if (picking) { picking = false; redraw(); } else if (state == INGAME) dismissOverlay(); else if ((state == SEARCH || state == FILTER) && games.empty()) { finderClear(); go(BROWSE); } else if (slideSel) { slideSel = false; redraw(); } else if (state == SETTINGS && inRight && editCurve < 0 && !editing) { inRight = 0; redraw(); } else if (state == UPDATE) { if (pickGames) { pickGames = 0; item = 7; redraw(); } else go(MENU); } else if (editCurve >= 0) { editCurve = -1; redraw(); } else if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
 // The launching screen stays until another window fills the screen.
 static void watchLaunch() {
     ULONGLONG now = GetTickCount64();
@@ -2433,10 +2500,14 @@ typedef DWORD(WINAPI* PadFn)(DWORD, XINPUT_STATE*);
 static PadFn getPad = XInputGetState;
 static ULONGLONG now_() { return GetTickCount64(); }
 static void poll() {
+    if (state != SWITCH && !wins.empty()) clearWins();
+    if (state != TASKS && (task.processes || taskFresh)) closeTasks();
+    if (state == TASKS && taskFresh) takeSample();
+    if (state == SWITCH && GetTickCount64() - winsAt > 500) listWindows();
     if (running && WaitForSingleObject(running, 0) == WAIT_OBJECT_0) {
         CloseHandle(running); running = 0;
         // A starter that exits at once is not the game closing.
-        if (state == PLAYING || state == INGAME) { if (playing >= 0) record(playing, unixNow() - playStart); playing = -1; show(); }
+        if (state == PLAYING || inOverlay()) { if (playing >= 0) record(playing, unixNow() - playStart); playing = -1; show(); }
     }
     if (!queue.empty() && !autoBusy) { int q = queue.front() & 0xfffff, mask = queue.front() >> 20; queue.erase(queue.begin());
         if (q < (int)games.size()) autoDownload(q, games[q].f[0], mask ? mask : 127); }
@@ -2446,7 +2517,7 @@ static void poll() {
         accent = out; uiAnim = true;
     }
     { static ULONGLONG drift; if (bgZoom && (state == BROWSE || state == DETAILS) && !IsIconic(win) && GetForegroundWindow() == win && GetTickCount64() - drift > 40) { drift = GetTickCount64(); redraw(); } }
-    { static ULONGLONG raise; if (state == INGAME && GetTickCount64() - raise > 400) { raise = GetTickCount64(); onTop(true); } }
+    { static ULONGLONG raise; if (inOverlay() && GetTickCount64() - raise > 400) { raise = GetTickCount64(); onTop(true); } }
     if (needScroll && (state == MENU || state == INGAME)) InvalidateRect(win, &scrollRect, FALSE);
     if (playerAnim) {
         playerAnim = false; animating = true; RECT rc_; GetClientRect(win, &rc_);
@@ -2477,7 +2548,7 @@ static void poll() {
         const bool press = now_b && !was && GetTickCount64() - at > 350; was = now_b;
         if (press && state != LAUNCHING && !editing) {
             at = GetTickCount64();
-            if (state == INGAME) dismissOverlay();
+            if (inOverlay()) dismissOverlay();
             else if (state == PLAYING || IsIconic(win) || GetForegroundWindow() != win) openOverlay();
             else go(state == MENU ? BROWSE : MENU);
             return;
@@ -2496,7 +2567,7 @@ static void poll() {
         if (rt && !busy && state == SCRAPE)
             for (int i = 0; i < 8 && pageAt + i < (int)arts.size(); i++)
                 if (!covers.count(900000 + pageAt + i) && !arts[pageAt + i].file.empty()) { request(900000 + pageAt + i, arts[pageAt + i].file, 420, 0); break; }
-        if (rt && !busy && state != INGAME) {
+        if (rt && !busy && !inOverlay()) {
             if (bgFor != sel && GetTickCount64() - moved > 220) { bgFor = sel; request(-1 - sel, games[sel].f[5], (UINT)(rc.right * (bgZoom ? 1.15f : 1)), (UINT)(rc.bottom * (bgZoom ? 1.15f : 1))); }
             else if ([&] {
                 for (int o : {0, 1, -1, 2, -2}) {
@@ -2612,6 +2683,9 @@ static void poll() {
     if (down & XINPUT_GAMEPAD_A) confirm();
     if (down & XINPUT_GAMEPAD_B) back();
     if ((down & XINPUT_GAMEPAD_X) && state == EMU) removeEmu(item);
+    if ((down & XINPUT_GAMEPAD_X) && state == SWITCH) switchClose();
+    if ((down & XINPUT_GAMEPAD_X) && state == TASKS) askEnd();
+    if ((down & XINPUT_GAMEPAD_Y) && state == TASKS) cycleSort();
     if ((down & XINPUT_GAMEPAD_X) && (state == SEARCH || state == FILTER)) finderClear();
     if ((down & XINPUT_GAMEPAD_X) && editCurve >= 0) presetCurve();
         if ((down & XINPUT_GAMEPAD_X) && state == EDIT && !editing) scrape();
@@ -2668,12 +2742,12 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             CloseClipboard();
         } else if (wp >= 32) draft += (wchar_t)wp;
         redraw(); return 0;
-    case WM_MOUSEWHEEL: if (state == SCRAPE) scrollArt((short)HIWORD(wp) > 0 ? -1 : 1); return 0;
+    case WM_MOUSEWHEEL: if (state == TASKS) taskNav(0, (short)HIWORD(wp) > 0 ? -1 : 1); if (state == SCRAPE) scrollArt((short)HIWORD(wp) > 0 ? -1 : 1); return 0;
     case WM_ACTIVATE:
         if (state == PLAYING && LOWORD(wp) != WA_INACTIVE && !HIWORD(wp)) { go(BROWSE); moved = 0; }
         break;
     case WM_ACTIVATEAPP:
-        if (state != INGAME && state != LAUNCHING) onTop(wp != 0);
+        if (!inOverlay() && state != LAUNCHING) onTop(wp != 0);
         break;
     case WM_DROPFILES: {
         wchar_t p[MAX_PATH];
@@ -2684,6 +2758,15 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         DragFinish((HDROP)wp); return 0;
     }
     case WM_LBUTTONDOWN:
+        if (state == SWITCH) {
+            RECT rc; GetClientRect(w, &rc); float k = rc.bottom / 1080.f, x = (short)LOWORD(lp) / k, y = (short)HIWORD(lp) / k;
+            const int first = std::max(0, std::min(winSel / 4 - 1, ((int)wins.size() - 1) / 4 - 2));
+            for (int i = first * 4; i < (int)wins.size() && i < first * 4 + 12; i++) {
+                const D2D1_RECT_F r = cardRect(rc.right / k, i);
+                if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) { winSel = i; switchPick(); break; }
+            }
+            return 0;
+        }
         if (state == EDIT && tab == 1 && !editing) {
             RECT rc; GetClientRect(w, &rc); float k = rc.bottom / 1080.f, x = (short)LOWORD(lp) / k, y = (short)HIWORD(lp) / k;
             if (x > rc.right / k - 140 && y >= 190 && y <= 240) { item = 0; openExeList(); }
@@ -2695,6 +2778,10 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         if (editing) return 0;
         if (wp == VK_RETURN) skipChar = true;
         if (wp == VK_PRIOR) { setTab(-1); return 0; }
+        if (wp == VK_DELETE && state == SWITCH) { switchClose(); return 0; }
+        if (wp == VK_DELETE && state == TASKS) { askEnd(); return 0; }
+        if (wp == 'S' && state == TASKS) { cycleSort(); return 0; }
+        if (wp == VK_ESCAPE && (state == SWITCH || state == TASKS)) { back(); return 0; }
         if (wp == VK_NEXT) { setTab(1); return 0; }
         if (wp == VK_F5 && state == EDIT) { scrape(); return 0; }
         if (wp == 'P' && editCurve >= 0) { presetCurve(); return 0; }
