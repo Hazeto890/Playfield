@@ -2,15 +2,28 @@
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 static float volume(float delta) {
-    static IAudioEndpointVolume* v; IMMDeviceEnumerator* en = 0; IMMDevice* dev = 0; float level = 0;
-    if (!v && SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), 0, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&en)) &&
-        SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eMultimedia, &dev)) &&
-        SUCCEEDED(dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, 0, (void**)&v))) {}
-    if (v) {
-        v->GetMasterVolumeLevelScalar(&level);
-        if (delta) { level = std::max(0.f, std::min(1.f, level + delta)); v->SetMasterVolumeLevelScalar(level, 0); }
+    // The endpoint is re-read every couple of seconds: headphones, HDMI or a game can change the
+    // default device, and the old one then accepts changes nobody hears.
+    static IAudioEndpointVolume* v; static ULONGLONG at;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (v && (attempt || GetTickCount64() - at > 2000)) drop(v);
+        if (!v) {
+            IMMDeviceEnumerator* en = 0; IMMDevice* dev = 0;
+            if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), 0, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&en)) &&
+                SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eMultimedia, &dev)))
+                dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, 0, (void**)&v);
+            drop(dev); drop(en); at = GetTickCount64();
+        }
+        float level = 0;
+        if (!v || FAILED(v->GetMasterVolumeLevelScalar(&level))) continue;
+        if (delta) {
+            level = std::max(0.f, std::min(1.f, level + delta));
+            if (FAILED(v->SetMasterVolumeLevelScalar(level, 0))) continue;
+            if (delta > 0) v->SetMute(FALSE, 0);              // turning it up also unmutes
+        }
+        return level;
     }
-    drop(dev); drop(en); return level;
+    return 0;
 }
 static void mediaKey(WORD vk) {
     INPUT in[2] = {}; in[0].type = in[1].type = INPUT_KEYBOARD; in[0].ki.wVk = in[1].ki.wVk = vk; in[1].ki.dwFlags = KEYEVENTF_KEYUP;

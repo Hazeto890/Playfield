@@ -8,5 +8,5 @@ static wstring hltbHours(int s) {
     if (s <= 0) return L"--";
     if (s < 3600) return std::to_wstring(std::max(1, s / 60)) + L"m";
     const int half = (s + 900) / 1800;
-    return std::to_wstring(half / 2) + (half % 2 ? L"\u00BDh" : L"h");
+    return std::to_wstring(half / 2) + (half % 2 ? L".5h" : L"h");
 }

@@ -16,9 +16,8 @@ static void clipped(const wstring& s, float size, bool bold, UINT32 rgb, D2D1_RE
 }
 // Back to the menu, with the cursor on the entry that was used.
 static void toOverlay(int act) {
-    go(INGAME); page = 1;
-    const auto items = menuItems();
-    for (int i = 0; i < (int)items.size(); i++) if (items[i].act == act) item = i;
+    go(fromMenu ? MENU : INGAME); page = 1;
+    selectAct(act);
 }
 
 // ---------------- window switcher ----------------

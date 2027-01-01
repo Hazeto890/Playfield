@@ -46,8 +46,8 @@ static float selFrom, selTo, selP = 1, camFrom, camTo, camP = 1;
 static const wchar_t* bgNames[] = {L"Fade", L"Zoom fade"};
 static const wchar_t* logoNames[] = {L"Slide from left", L"Fade", L"Rise", L"Zoom"};
 static const wchar_t* barNames[] = {L"Transparent", L"Aero", L"Black", L"Dark transparent"};
-static const wchar_t* curveNames[] = {L"Scroll", L"Background", L"Logo", L"Menus", L"Cover widen", L"Cover shrink", L"Cover picture", L"Covers to details", L"Logo to details", L"Covers to home", L"Logo to home"};
-static int curves[11][4] = {{22,61,36,100},{22,61,36,100},{22,61,36,100},{22,61,36,100},{16,100,30,100},{16,100,30,100},{22,61,36,100},{22,61,36,100},{22,61,36,100},{16,100,30,100},{16,100,30,100}};
+static const wchar_t* curveNames[] = {L"Scroll", L"Background", L"Logo", L"Menus", L"Cover widen", L"Cover shrink", L"Cover picture", L"Covers to details", L"Logo to details", L"Covers to home", L"Logo to home", L"Card to details", L"Card to home"};
+static int curves[13][4] = {{22,61,36,100},{22,61,36,100},{22,61,36,100},{22,61,36,100},{16,100,30,100},{16,100,30,100},{22,61,36,100},{22,61,36,100},{22,61,36,100},{16,100,30,100},{16,100,30,100},{22,61,36,100},{16,100,30,100}};
 static const int presetPts[5][4] = {{22,61,36,100},{33,33,66,66},{42,0,58,100},{55,6,68,19},{34,156,64,100}};
 static int pref[6], resPref = 1, upMask = 127, upScope, pickGames;
 static std::vector<char> marked;
@@ -110,18 +110,21 @@ static UINT32 fromHsv(float h, float s_, float v) {
     return c(5) << 16 | c(3) << 8 | c(1);
 }
 static State state = BROWSE;
-static bool inOverlay() { return state == INGAME || state == SWITCH || state == TASKS; }
+static bool fromMenu, libMenu;          // switcher/task manager opened inside the launcher; Library submenu showing
+static bool inOverlay() { return state == INGAME || (!fromMenu && (state == SWITCH || state == TASKS)); }
 static float cam, selX, fade = 1, page = 1;
 static ULONGLONG moved, launched, seen;
 static int item;
 static ID2D1Bitmap *prevBg, *blurBg, *prevBlur, *mask;
 static int maskKey = -1, leftShade = 50, imgMs = 220, resP[6] = {0, 1, 1, 1, 1, 1};
 static float ip = 1;
-static int scMode, defCurves[11][4];
+static int scMode, defCurves[13][4];
 static int btnH = 72, bThick = 4, bGlow = 5, bSel, hintPad = 34, hintMask[5] = {1, 1, 1, 1, 1}, ringW = 5, ringLine = 1;
 static float holdP;
 static int menuX, menuY, tabStyle, tabColor, arrows = 1, counter = 1, cdMs = 300, chMs = 300, ldMs = 280, lhMs = 280, coverD, coverH;
-static float transC;
+static float transC, transD;                  // covers' clock / details card's clock
+static int cardIn, cardOut, cardInMs = 300, cardOutMs = 300, detFocus;     // detFocus: 0 buttons, 1 description, 2 HowLongToBeat
+static const wchar_t* cardMotionNames[] = {L"Rise", L"Fade", L"Rise and fade"};
 static int detH = 345, detColour, detAlpha = 72;
 static float barFade = 1;
 static POINT curAt;
@@ -271,6 +274,7 @@ static void applyFields(int i) {               // this game's saved edits
         if (f.col == 10 && v.find(L", ") != wstring::npos) continue;     // an old list of release platforms, not this copy's
         games[i].f[f.col] = v;
     }
+    if (games[i].f[16].empty()) games[i].f[16] = L"Plan to Play";     // ROMs and added games start with none
 }
 static void applyEdits() {
     for (int i = 0; i < (int)games.size(); i++) {
@@ -539,7 +543,7 @@ static void record(int i, ULONGLONG add) {
 }
 static wstring played(int i) {
     ULONGLONG t = stat(i, L"seconds", 8), last = stat(i, L"last", 9);
-    wstring r = L"Played " + std::to_wstring(t / 3600) + L"h " + std::to_wstring(t / 60 % 60) + L"m";
+    wstring r = L"Played " + (t < 3600 ? std::to_wstring(t / 60) + L" min" : std::to_wstring(t / 3600) + L"h " + std::to_wstring(t / 60 % 60) + L"m");
     if (!last) return r + L"  •  Never launched";
     ULONGLONG d = unixNow() > last ? unixNow() - last : 0;
     const ULONGLONG size[] = {31536000, 2592000, 86400, 3600, 60};
@@ -621,6 +625,8 @@ static Opt opts[] = {
     
     {L"Cover picture: curve",L"c6",0,0,0,0,6,0}, {L"Covers: motion",L"covd",&coverD,0,3,1,6,slideNames}, {L"Covers: time ms",L"cdms",&cdMs,0,900,20,6,0}, {L"Covers: curve",L"c7",0,0,0,0,6,0}, {L"Logo and buttons: time ms",L"ldms",&ldMs,0,900,20,6,0}, {L"Logo and buttons: curve",L"c8",0,0,0,0,6,0},
     {L"Covers: motion",L"covh",&coverH,0,3,1,6,slideNames}, {L"Covers: time ms",L"chms",&chMs,0,900,20,6,0}, {L"Covers: curve",L"c9",0,0,0,0,6,0}, {L"Logo and buttons: time ms",L"lhms",&lhMs,0,900,20,6,0}, {L"Logo and buttons: curve",L"c10",0,0,0,0,6,0},
+    {L"Details card: motion",L"cardm",&cardIn,0,2,1,6,cardMotionNames}, {L"Details card: time ms",L"cardms",&cardInMs,0,900,20,6,0}, {L"Details card: curve",L"c11",0,0,0,0,6,0},
+    {L"Details card: motion",L"cardmh",&cardOut,0,2,1,6,cardMotionNames}, {L"Details card: time ms",L"cardmsh",&cardOutMs,0,900,20,6,0}, {L"Details card: curve",L"c12",0,0,0,0,6,0},
     {L"Cover picture: time ms",L"imgms",&imgMs,0,800,10,6,0},
     {L"Background: curve",L"c1",0,0,0,0,6,0},
     {L"Background: time ms",L"bgms",&bgMs,0,1500,50,6,0},
@@ -669,7 +675,7 @@ static const Group groups[] = {
     {2, L"Details page", L"#Layout detstyle hltb hltbcard detsplit #Bar deth detcolor detalpha cardaero cardtone cardgrad"},
     {2, L"Media player", L"playeraero cardx cardy playersize"},
     {3, L"Scrolling", L"scmode scms q0 c0"}, {3, L"Background", L"bgstyle bgms q1 c1"}, {3, L"Logo", L"lgstyle lgms q2 c2"}, {3, L"Menus", L"mnms q3 c3"},
-    {3, L"Cover picture", L"imgms q6 c6"}, {3, L"To details", L"covd cdms c7 ldms c8"}, {3, L"To home", L"covh chms c9 lhms c10"},
+    {3, L"Cover picture", L"imgms q6 c6"}, {3, L"To details", L"covd cdms c7 ldms c8 cardm cardms c11"}, {3, L"To home", L"covh chms c9 lhms c10 cardmh cardmsh c12"},
     {4, L"Download size", L"maxcover maxwide maxbg maxlogo maxicon"},
     {4, L"Auto download", L"#Source p0 p1 p2 p3 p4 p5 #Resolution res1 res2 res3 res4 res5"}};
 static const wchar_t* setTabs[] = {L"General", L"Interface", L"Home screen", L"Animation", L"Metadata"};
@@ -911,38 +917,64 @@ static void drawStats(float x0, float top, float right, float show) {
     rt->PopAxisAlignedClip();
     fam = 0;
 }
-// HowLongToBeat as a column of its own: the entry's name, then one row per time.
+// HowLongToBeat beside the description: a title line, then the three times side by side.
 static void drawHltb(D2D1_RECT_F r, float show) {
     const auto found_ = hltbCache.find(games[sel].id);
     const Hltb* h = found_ == hltbCache.end() ? nullptr : &found_->second;
     const bool has = h && !h->list.empty();
+    wstring head = L"HOW LONG TO BEAT";
+    if (has) {
+        head += L"  \u00B7  " + h->list[h->pick].name;
+        if (h->list.size() > 1) head += L"   (" + std::to_wstring(h->pick + 1) + L"/" + std::to_wstring(h->list.size()) + L")";
+    }
     rt->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED);
-    fam = 9; spacedText(L"HOW LONG TO BEAT", 14, lighten(accent), r.left, r.top, 2, true, show); fam = 0;
-    if (!has) {
-        text(!h || h->busy || h->note.empty() ? L"Looking it up\u2026" : h->note, 18, false, 0xbbbbbb, {r.left, r.top + 34, r.right, r.bottom}, show);
-    } else {
+    text(head, 14, true, lighten(accent), {r.left, r.top, r.left + 2000, r.top + 22}, show);
+    if (!has) text(!h || h->busy || h->note.empty() ? L"Looking it up\u2026" : h->note, 18, false, 0xbbbbbb, {r.left, r.top + 34, r.right, r.bottom}, show);
+    else {
         const HltbEntry& t = h->list[h->pick];
-        const wstring count = h->list.size() > 1 ? std::to_wstring(h->pick + 1) + L"/" + std::to_wstring(h->list.size()) + L"   " : L"";
-        rt->PushAxisAlignedClip({r.left, r.top + 24, r.right, r.top + 52}, D2D1_ANTIALIAS_MODE_ALIASED);
-        text(count + t.name, 18, true, 0xffffff, {r.left, r.top + 26, r.left + 2000, r.top + 52}, show);
-        rt->PopAxisAlignedClip();
-        const wchar_t* names[] = {L"Main Story", L"Main + Extras", L"Completionist"};
+        const wchar_t* names[] = {L"MAIN STORY", L"MAIN + EXTRAS", L"COMPLETIONIST"};
         const int secs[] = {t.main, t.plus, t.full};
-        const float first = r.top + 64, step = std::max(38.f, std::min(70.f, (r.bottom - first) / 3));
+        const float col = std::min(190.f, (r.right - r.left) / 3);
         for (int i = 0; i < 3; i++) {
-            const float y = first + i * step;
-            text(names[i], 19, false, 0xc4c8ce, {r.left, y + 8, r.right - 100, y + 40}, show);
-            const wstring v = hltbHours(secs[i]);
-            fam = 10; text(v, 28, true, 0xffffff, {r.right - textWidth(v, 28, true) - 4, y, r.right + 60, y + 44}, show); fam = 0;
+            const float cx = r.left + i * col;
+            fam = 9; spacedText(names[i], col < 165 ? 11.f : 13.f, 0x9aa0a6, cx, r.top + 32, col < 165 ? 0.f : 2.f, true, show);
+            fam = 10; text(hltbHours(secs[i]), 28, true, 0xffffff, {cx, r.top + 52, cx + col, r.top + 92}, show);
         }
+        fam = 0;
     }
     rt->PopAxisAlignedClip();
 }
+static float textHeight(const wstring& s, float size, float width) {
+    const wchar_t* fn; IDWriteFontCollection* fs; famFont(fam, fn, fs); size *= styles[fam].size / 100.f;
+    IDWriteTextFormat* f = 0; IDWriteTextLayout* l = 0; DWRITE_TEXT_METRICS m{};
+    dw->CreateTextFormat(fn, fs, styles[fam].weight ? (DWRITE_FONT_WEIGHT)styles[fam].weight : DWRITE_FONT_WEIGHT_NORMAL,
+        (DWRITE_FONT_STYLE)styles[fam].slant, (DWRITE_FONT_STRETCH)styles[fam].stretch, size, L"en-us", &f);
+    if (f && SUCCEEDED(dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), f, width, 10000, &l))) l->GetMetrics(&m);
+    drop(l); drop(f); return m.height;
+}
+// A description longer than its box fades out at the bottom until it is scrolled to the end.
 static void drawBlurb(D2D1_RECT_F area, float show) {
-    if (area.bottom <= area.top) return;
+    if (area.bottom <= area.top || area.right <= area.left) return;
+    const float over = std::max(0.f, textHeight(games[sel].f[7], 19, area.right - area.left) - (area.bottom - area.top));
+    descScroll = std::min(descScroll, over);
+    ID2D1Layer* layer = 0; ID2D1GradientStopCollection* st = 0; ID2D1LinearGradientBrush* gr = 0;
+    if (over - descScroll > 1) {
+        const float cut = std::max(0.f, 1 - 56 / (area.bottom - area.top));
+        const D2D1_GRADIENT_STOP stops[3] = {{0, D2D1::ColorF(0, 1)}, {cut, D2D1::ColorF(0, 1)}, {1, D2D1::ColorF(0, 0)}};
+        if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 3, &st)) &&
+            SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({0, area.top}, {0, area.bottom}), st, &gr)) &&
+            SUCCEEDED(rt->CreateLayer(&layer)))
+            rt->PushLayer(D2D1::LayerParameters(area, 0, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), 1, gr), layer);
+    }
     rt->PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_ALIASED);
-    text(games[sel].f[7], 19, false, 0xdde1e6, {area.left, area.top - descScroll, area.right, area.top - descScroll + 3000}, show);
+    text(games[sel].f[7], 19, false, 0xdde1e6, {area.left, area.top - descScroll, area.right, area.top - descScroll + 10000}, show);
     rt->PopAxisAlignedClip();
+    if (layer) rt->PopLayer();
+    drop(layer); drop(gr); drop(st);
+}
+// The outline on whichever card the D-pad has moved to.
+static void focusRing(ID2D1SolidColorBrush* b, D2D1_RECT_F desc, D2D1_RECT_F beat, float rad, float show) {
+    if (state == DETAILS && detFocus) ringAround(b, detFocus == 2 ? beat : desc, rad, btnGap, bThick, bGlow, bSel, show);
 }
 // Floating card(s) that rise from below; the hint bar stays as it is.
 static void drawOneCard(float W, float e, ID2D1SolidColorBrush* b) {
@@ -965,9 +997,11 @@ static void drawOneCard(float W, float e, ID2D1SolidColorBrush* b) {
     drawStats(x0, T + 22, leftEnd - 24, show);
     b->SetColor(D2D1::ColorF(1, 1, 1, .16f * show)); rt->FillRectangle({x0, T + 100, leftEnd - 28, T + 101}, b);
     drawBlurb({x0, T + 114, leftEnd - 28, B - 16}, show);
-    if (!hltbOn) return;
+    const D2D1_RECT_F desc = apart || !hltbOn ? D2D1::RectF(L, T, leftEnd, B) : D2D1::RectF(L + 6, T + 106, split - 8, B - 6);
+    if (!hltbOn) { focusRing(b, desc, desc, rad, show); return; }
     if (!apart) { b->SetColor(D2D1::ColorF(1, 1, 1, .16f * show)); rt->FillRectangle({split, T + 20, split + 1, B - 20}, b); }
     drawHltb({split + (apart ? 35.f : 28.f), T + 22, R - 28, B - 14}, show);
+    focusRing(b, desc, apart ? D2D1::RectF(split + 7, T, R, B) : D2D1::RectF(split + 8, T + 6, R - 6, B - 6), rad, show);
 }
 static void drawCards(float W, float e, ID2D1SolidColorBrush* b) {
     if (detStyle == 1) { drawOneCard(W, e, b); return; }
@@ -986,9 +1020,10 @@ static void drawCards(float W, float e, ID2D1SolidColorBrush* b) {
     drawBlurb({(float)contentX, r.top + 104, split - 28, r.bottom - 14}, show);
     if (hltbOn) {
         b->SetColor(D2D1::ColorF(1, 1, 1, .16f * show)); rt->FillRectangle({split, r.top + 20, split + 1, r.bottom - 14}, b);
-        drawHltb({split + 28, r.top + 22, std::min(W - contentX, split + 560), r.bottom - 10}, show);
+        drawHltb({split + 28, r.top + 22, std::min(W - contentX, split + 600), r.bottom - 10}, show);
     }
     rt->PopAxisAlignedClip();
+    focusRing(b, {contentX - 16.f, r.top + 96, split - 12, r.bottom - 8}, {split + 12, r.top + 10, std::min(W - contentX + 16, split + 616), r.top + 124}, (float)std::max(8, corner), show);
 }
 static UINT32 pickColour(int i) { const UINT32 c[] = {0xffffff, accent, 0xff92bd, 0xe3c04f, 0x4fa3ff}; return c[i]; }
 static void fade2(D2D1_RECT_F r, D2D1_POINT_2F a, D2D1_POINT_2F z, UINT32 c0, float a0, UINT32 c1, float a1) {
@@ -1150,6 +1185,25 @@ static std::vector<wstring> platforms() {
     for (auto& g : everything.empty() ? games : everything) if (!g.f[10].empty() && std::find(p.begin(), p.end(), g.f[10]) == p.end()) p.push_back(g.f[10]);
     return p;
 }
+static wstring sortKey(int i) {
+    wstring name = games[i].f[0]; CharUpperW(&name[0]);
+    wchar_t n[24] = L"";
+    if (sortBy == 1 || sortBy == 2) swprintf(n, 24, L"%020llu", ~stat(i, sortBy == 1 ? L"last" : L"seconds", sortBy == 1 ? 9 : 8));
+    return (sortBy == 3 ? games[i].f[14] : wstring(n)) + name;
+}
+// Reorders the list after games are added; everything that holds an index follows along.
+static void sortLibrary() {
+    const int n = (int)games.size(); if (n < 2) return;
+    std::vector<std::pair<wstring, int>> order;
+    for (int i = 0; i < n; i++) order.push_back({sortKey(i), i});
+    std::stable_sort(order.begin(), order.end(), [](const std::pair<wstring, int>& a, const std::pair<wstring, int>& z) { return a.first < z.first; });
+    std::vector<Game> sorted; std::vector<int> to(n);
+    for (int i = 0; i < n; i++) { sorted.push_back(games[order[i].second]); to[order[i].second] = i; }
+    games.swap(sorted);
+    for (int& q : queue) if (q >= 0 && q < n) q = to[q];
+    if (playing >= 0 && playing < n) playing = to[playing];
+    freeArt(); sel = sel >= 0 && sel < n ? to[sel] : 0; pos = sel; selX = cam = (float)sel; wOld = -1; accentTo = accentFor(sel);
+}
 static void rebuild() {
     if (autoBusy) { MessageBeep(MB_ICONWARNING); return; }
     for (auto& g : games) {                          // keep edits and newly added games
@@ -1162,11 +1216,9 @@ static void rebuild() {
     wstring want = query; CharUpperW(&want[0]);
     for (int i = 0; i < (int)games.size(); i++) {
         const Game& g = games[i]; wstring name = g.f[0]; CharUpperW(&name[0]);
-        const ULONGLONG last = stat(i, L"last", 9), time = stat(i, L"seconds", 8);
+        const ULONGLONG last = stat(i, L"last", 9);
         if (isRemoved(g.id) || name.find(want) == wstring::npos || (showOnly == 1 && !last) || (showOnly == 2 && last) || (platAt && g.f[10] != plats[platAt])) continue;
-        wchar_t n[24] = L"";
-        if (sortBy == 1 || sortBy == 2) swprintf(n, 24, L"%020llu", ~(sortBy == 1 ? last : time));
-        out.push_back({(sortBy == 3 ? g.f[14] : wstring(n)) + name, g});
+        out.push_back({sortKey(i), g});
     }
     std::stable_sort(out.begin(), out.end(), [](const std::pair<wstring, Game>& a, const std::pair<wstring, Game>& b_) { return a.first < b_.first; });
     games.clear(); for (auto& p : out) games.push_back(p.second);
@@ -1234,12 +1286,24 @@ static ID2D1Bitmap* shotBmp;
 struct MenuItem { const wchar_t *label, *mark; int act; };
 static HWND awayWnd, cameFrom;            // window picked in the switcher / the one to go back to
 static void openSwitcher(), openTasks(), leaveTo(HWND), snapGame(), snapOthers();
+// One menu. Opened inside the launcher it manages the library; over a game it manages the game.
 static std::vector<MenuItem> menuItems() {
-    if (state == INGAME) return {{L"Resume", L"\u25B6", 0}, {L"Switch window", L"\u25A4", 11}, {L"Task manager", L"\u2263", 12}, {L"Minimize", L"\u2014", 5}, {L"Return to launcher", L"\u2302", 7}, {L"Performance overlay", L"\u2261", 8}, {L"Exit game", L"\u2715", 9}};
-    std::vector<MenuItem> v = {{L"Settings", L"\u2699", 1}, {L"Update metadata", L"\u21BB", 2}, {L"Add game", L"\u002B", 3}, {L"Scan games folder", L"\u2315", 4}, {L"Minimize", L"\u2014", 5}, {L"Exit launcher", L"\u21E5", 6}};
-    v.insert(v.begin() + 4, {L"Emulators", L"\u25A3", 10});
-    if (IsWindow(gameWnd)) v.insert(v.begin(), {L"Resume game", L"\u25B6", 0});
+    if (state != INGAME && libMenu) return {{L"Add game", L"\u002B", 3}, {L"Update metadata", L"\u21BB", 2}, {L"Scan games folder", L"\u2315", 4}, {L"Emulators", L"\u25A3", 10}, {L"Back", L"\u25C0", 14}};
+    std::vector<MenuItem> v = {{L"Switch window", L"\u25A4", 11}, {L"Task manager", L"\u2263", 12}};
+    if (state == INGAME) {
+        v.insert(v.begin(), {L"Resume", L"\u25B6", 0});
+        for (const MenuItem& m : {MenuItem{L"Minimize", L"\u2014", 5}, MenuItem{L"Return to launcher", L"\u2302", 7},
+                                  MenuItem{L"Performance overlay", L"\u2261", 8}, MenuItem{L"Exit game", L"\u2715", 9}}) v.push_back(m);
+    } else {
+        if (IsWindow(gameWnd)) v.insert(v.begin(), {L"Resume game", L"\u25B6", 0});
+        for (const MenuItem& m : {MenuItem{L"Library", L"\u25A6", 13}, MenuItem{L"Settings", L"\u2699", 1},
+                                  MenuItem{L"Minimize", L"\u2014", 5}, MenuItem{L"Exit launcher", L"\u21E5", 6}}) v.push_back(m);
+    }
     return v;
+}
+static void selectAct(int act) {
+    const auto items = menuItems();
+    for (int i = 0; i < (int)items.size(); i++) if (items[i].act == act) item = i;
 }
 static void takeFocus(HWND w) {
     if (!SetForegroundWindow(w)) {
@@ -1255,7 +1319,7 @@ static void openOverlay() {                  // one small screenshot is all it k
     HWND front = GetForegroundWindow(); wchar_t cls[32] = L"";
     if (front) GetClassNameW(front, cls, 32);
     const bool shell = !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd");
-    cameFrom = 0;
+    cameFrom = 0; fromMenu = libMenu = false;
     if (front && front == awayWnd && front != gameWnd && IsWindow(gameWnd)) cameFrom = front;   // keep the game
     else if (front && front != win && !shell) gameWnd = front;        // games may recreate their window
     else if (!IsWindow(gameWnd)) gameWnd = 0;
@@ -1289,14 +1353,16 @@ static void openOverlay() {                  // one small screenshot is all it k
     
 }
 static void menuAct(int act) {
-    if (act == 11) { openSwitcher(); return; }      // the game stays paused behind these two
-    if (act == 12) { openTasks(); return; }
+    if (act == 11) { fromMenu = state == MENU; openSwitcher(); return; }      // the game stays paused behind these two
+    if (act == 12) { fromMenu = state == MENU; openTasks(); return; }
+    if (act == 13) { libMenu = true; item = 0; redraw(); return; }
+    if (act == 14) { libMenu = false; selectAct(13); redraw(); return; }
     thaw();
     if (act == 0) { if (state == INGAME || IsWindow(gameWnd)) { ShowWindow(gameWnd, IsIconic(gameWnd) ? SW_RESTORE : SW_SHOW); backToGame(); } }
     else if (act == 1) go(SETTINGS);
     else if (act == 2) { pickGames = 0; go(UPDATE); }
     else if (act == 3) { go(BROWSE); addDialog(); }
-    else if (act == 4) { go(BROWSE); scanFolder(); loadEmus(); }
+    else if (act == 4) { go(BROWSE); scanFolder(); loadEmus(); sortLibrary(); }
     else if (act == 5) { if (state == INGAME) { ShowWindow(gameWnd, SW_MINIMIZE); state = PLAYING; onTop(false); } else go(BROWSE); ShowWindow(win, SW_MINIMIZE); }
     else if (act == 6) DestroyWindow(win);
     else if (act == 10) go(EMU);
@@ -1453,7 +1519,7 @@ static void addEmu(int kind) {          // 0 RetroArch, 1 Eden, 2 PCSX2, 3 Cemu
     PIDLIST_ABSOLUTE p = SHBrowseForFolderW(&bi); wchar_t path[MAX_PATH] = L"";
     if (p) SHGetPathFromIDListW(p, path); CoTaskMemFree(p);
     if (!*path) return;
-    e.roms = path; emus.push_back(e); saveEmus(); scanRoms(e, e.roms, 3); freeArt(); redraw();
+    e.roms = path; emus.push_back(e); saveEmus(); scanRoms(e, e.roms, 3); sortLibrary(); freeArt(); redraw();
 }
 static void removeEmu(int i) {
     if (i < 0 || i >= (int)emus.size() || autoBusy) return;
@@ -1671,21 +1737,24 @@ static void paint(RECT dirty) {
                 if (zone < 0) ringAround(b, q, rad, selGap, thick, glow, selColor, how == 3 ? 1 - e : 1);
                 else ringAround(b, q, std::min((float)btnRound, (q.bottom - q.top) / 2), btnGap, bThick, bGlow, bSel, 1 - m);
             }
-            if (m > 0) ringAround(b, btnRect(state == DETAILS ? item : 0, by0), state == DETAILS && item ? std::min((float)btnRound, smSize / 2.f) : pr, btnGap, bThick, bGlow, bSel, m);
+            if (m > 0 && !(state == DETAILS && detFocus)) ringAround(b, btnRect(state == DETAILS ? item : 0, by0), state == DETAILS && item ? std::min((float)btnRound, smSize / 2.f) : pr, btnGap, bThick, bGlow, bSel, m);
             float ly = rowTop(W) - 42 - genreHeight() - (showTime ? 100 * (1 - glide(trans, 8, 10)) : 0); fam = 1;
             const D2D1_MATRIX_3X2_F o3 = nudge_(rt, statDX, statDY);
             const float fold = 1 - glide(trans, 8, 10);
             { D2D1_MATRIX_3X2_F now_; rt->GetTransform(&now_); rt->SetTransform(D2D1::Matrix3x2F::Scale(1, fold, {0, rowTop(W) - 30}) * now_); }
             if (showTime && fold > .03f) {
                 const wstring info = played(sel); const size_t cut = info.find(L"  \u2022  ");
-                                const wstring heads[] = {L"PLAY TIME", L"LAST PLAYED"};
-                const wstring vals[] = {info.substr(7, cut - 7), info.substr(cut + 5)};
+                                const wstring heads[] = {L"PLAY TIME", L"LAST PLAYED", L"HOW LONG TO BEAT"};
+                wstring beat;                                   // the main story time, once it is known
+                const auto hl = hltbCache.find(g.id);
+                if (hltbOn && hl != hltbCache.end() && !hl->second.list.empty() && hl->second.list[hl->second.pick].main > 0) beat = hltbHours(hl->second.list[hl->second.pick].main);
+                const wstring vals[] = {info.substr(7, cut - 7), info.substr(cut + 5), beat};
                 float bx = (float)contentX, top_ = rowTop(W) - 110; fam = 0;
-                for (int i = 0; i < 2; i++) {
+                for (int i = 0; i < 3; i++) {
                     if (vals[i].empty()) continue;
                     fam = 10; const float vw = textWidth(vals[i], 26, true); fam = 9;
                     const float want_ = std::max(vw, textWidth(heads[i], 13, true) + heads[i].size() * 2) + 38;
-                    static float widths[2]; float& bw = widths[i];
+                    static float widths[3]; float& bw = widths[i];
                     if (bw > 0 && std::abs(want_ - bw) > .6f) { bw += (want_ - bw) * .25f; uiAnim = true; } else bw = want_;
                     const D2D1_ROUNDED_RECT sb_ = {{bx, top_, bx + bw, top_ + 80}, 12, 12};
                     if (statAero) aeroFill(W, sb_, -30, false);
@@ -1731,7 +1800,15 @@ static void paint(RECT dirty) {
             barFade = mainHints ? 1.f : e;
             if (barFade > 0) aeroTop(W);
             barFade = 1;
-            if (e > 0) { fam = 0; drawCards(W, e, b); }
+            const float ed = glide(transD, 11, 12);
+            if (ed > 0) {
+                const int motion = state == DETAILS ? cardIn : cardOut;
+                const float alpha = motion == 0 ? 1.f : std::min(1.f, ed);
+                ID2D1Layer* layer = 0;
+                if (alpha < 1 && SUCCEEDED(rt->CreateLayer(&layer))) rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), 0, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), alpha), layer);
+                fam = 0; drawCards(W, motion == 1 ? 1.f : ed, b);
+                if (layer) { rt->PopLayer(); drop(layer); }
+            }
             fam = 0;
             if (hintMask[0]) hint((float)hintEdge, Btn::Guide, L"Menu");
             std::vector<Hint> hs;
@@ -1741,7 +1818,7 @@ static void paint(RECT dirty) {
             if (state == DETAILS) {
                 hs = {{Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}};
                 const auto h = hltbCache.find(g.id);
-                if (hltbOn && h != hltbCache.end() && h->second.list.size() > 1) hs.insert(hs.begin(), {Btn::Y, L"Next chapter", -1});
+                if (detFocus == 2 && hltbOn && h != hltbCache.end() && h->second.list.size() > 1) hs.insert(hs.begin(), {Btn::Y, L"Next chapter", -1});
             }
             hintsRight(W, hs);
         }
@@ -1753,7 +1830,7 @@ static void paint(RECT dirty) {
         } else drawBlur(W, {0, 0, W, 1080});
         box({0, 0, W, 1080}, 0, .35f);
         panelBg(W, {px, 0, px + 520, 1080});
-        fam = 8; text(L"MENU", 42, true, accent, {px + 48 + menuX, 60.f + menuY, px + 700 + menuX, 150.f + menuY}); fam = 0;
+        fam = 8; text(state == MENU && libMenu ? L"LIBRARY" : L"MENU", 42, true, accent, {px + 48 + menuX, 60.f + menuY, px + 700 + menuX, 150.f + menuY}); fam = 0;
         const auto items = menuItems(); const int nm = (int)items.size();
         for (int i = 0; i < nm; i++) {
             float y = 220 + i * 76.f;
@@ -1848,7 +1925,7 @@ static void paint(RECT dirty) {
         hintsRight(W, {{Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}});
     }
     if (state == SWITCH || state == TASKS) {
-        drawShot(W);
+        if (fromMenu) drawBlur(W, {0, 0, W, 1080}); else drawShot(W);
         box({0, 0, W, 1080}, 0, .55f);
         fam = 0;
         if (state == SWITCH) drawSwitcher(W, k, b); else drawTasks(W, b);
@@ -2012,12 +2089,12 @@ static void paint(RECT dirty) {
     if (rt->EndDraw() == (HRESULT)D2DERR_RECREATE_TARGET) freeArt();
 }
 static void onTop(bool top) { SetWindowPos(win, top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
-static void go(State s) { if (s == state && (s == MENU || s == INGAME)) return; full = false; descScroll = 0; removeAsk = false; exePick = -1; state = s; page = 0; item = 0; onTop(s == LAUNCHING || (s != PLAYING && GetForegroundWindow() == win)); redraw(); }
+static void go(State s) { if (s == state && (s == MENU || s == INGAME)) return; if (s == MENU) libMenu = libMenu && (state == UPDATE || state == EMU); full = false; descScroll = 0; detFocus = 0; removeAsk = false; exePick = -1; state = s; page = 0; item = 0; onTop(s == LAUNCHING || (s != PLAYING && GetForegroundWindow() == win)); redraw(); }
 static void move(int d) {
     if (games.empty()) return;
     if (state == MENU || state == INGAME || state == OPTIONS) { int c = state == OPTIONS ? (removeAsk ? 2 : 5) : (int)menuItems().size() + 2; item = (item + (d > 0 ? 1 : c - 1)) % c; redraw(); return; }
     if (state != BROWSE && state != DETAILS) return;
-    descScroll = 0;
+    descScroll = 0; if (detFocus == 2 && !hltbOn) detFocus = 1;
     int next = sel;
     if (!looping) pos = next = std::max(0, std::min((int)games.size() - 1, sel + d));
     else for (int i = 0; i < std::abs(d); i++) {
@@ -2192,7 +2269,7 @@ static void loadAdded() {
     games.erase(std::remove_if(games.begin(), games.end(), [](const Game& g) { return isRemoved(g.id); }), games.end());
 }
 static void openNew(const wstring& exe) {
-    sel = pos = addExe(exe, true); selX = cam = (float)sel;
+    sel = pos = addExe(exe, true); selX = cam = (float)sel; sortLibrary();
     freeArt(); accentTo = accentFor(sel); tab = 0; grab = editing = false; go(EDIT);
 }
 static void addDialog() {
@@ -2246,7 +2323,7 @@ static void chooseFolder() {
     hidden = false;
     PIDLIST_ABSOLUTE p = SHBrowseForFolderW(&b);
     wchar_t path[MAX_PATH];
-    if (p && SHGetPathFromIDListW(p, path)) { WritePrivateProfileStringW(L"library", L"folder", path, ini().c_str()); scanFolder(); }
+    if (p && SHGetPathFromIDListW(p, path)) { WritePrivateProfileStringW(L"library", L"folder", path, ini().c_str()); scanFolder(); sortLibrary(); }
     CoTaskMemFree(p); redraw();
 }
 static void pasteUrl(const Field& f) {
@@ -2361,10 +2438,10 @@ static void resetTab() {
     freeArt(); redraw();
 }
 static void resetAnimations() {
-    scMode = bgStyle = lgStyle = 0; scMs = 250; imgMs = 220; bgMs = 450; lgMs = 250; mnMs = 140; cdMs = chMs = 300; ldMs = lhMs = 280; coverD = coverH = 0;
+    scMode = bgStyle = lgStyle = 0; scMs = 250; imgMs = 220; bgMs = 450; lgMs = 250; mnMs = 140; cdMs = chMs = 300; ldMs = lhMs = 280; coverD = coverH = 0; cardIn = cardOut = 0; cardInMs = cardOutMs = 300;
     for (auto& o : opts) if (o.tab == 6 && o.v) WritePrivateProfileStringW(L"ui", o.key, std::to_wstring(*o.v).c_str(), ini().c_str());
-    std::copy(&defCurves[0][0], &defCurves[0][0] + 44, &curves[0][0]);
-    for (int i = 0; i < 11; i++) saveCurve(i);
+    std::copy(&defCurves[0][0], &defCurves[0][0] + 52, &curves[0][0]);
+    for (int i = 0; i < 13; i++) saveCurve(i);
     redraw();
 }
 static void setTab(int d) { if (editCurve >= 0) { point = !point; redraw(); return; } if (editing) return;
@@ -2416,7 +2493,10 @@ static void nav(int dx, int dy) {
         redraw(); return;
     }
     if (state == DETAILS) {
-        if (dx) item = std::max(0, std::min(3, item + dx)); else descScroll = std::max(0.f, descScroll + dy * 40);
+        // Down goes from the buttons to the cards, left and right pick a card, up returns. The right stick scrolls.
+        if (!detFocus) { if (dx) item = std::max(0, std::min(3, item + dx)); else if (dy > 0) detFocus = 1; }
+        else if (dy < 0) detFocus = 0;
+        else if (dx) detFocus = dx > 0 && hltbOn ? 2 : 1;
         redraw(); return;
     }
     if (state == EDIT && exePick >= 0) { exePick = (exePick + (dy ? dy : dx) + (int)exes.size()) % (int)exes.size(); redraw(); return; }
@@ -2500,6 +2580,7 @@ static void confirm() {
         else if (item == 8) startUpdate();
         redraw(); return;
     }
+    if (state == DETAILS && detFocus) { if (detFocus == 2) hltbNext(); return; }
     if (state == DETAILS) { if (item == 0) play(); else if (item == 1) go(OPTIONS); else go(item == 2 ? SEARCH : FILTER); return; }
     if (state == SETTINGS) { const Opt& o = opts[curOpt()];
         if (!inRight) { inRight = 1; item = 0; redraw(); }
@@ -2517,7 +2598,7 @@ static void confirm() {
     else if (state == BROWSE && zone == 1) go(OPTIONS);
     else if (state == BROWSE && zone > 1) go(zone == 2 ? SEARCH : FILTER);
     else if (state == BROWSE) go(DETAILS);
-    else if (state == DETAILS) play();
+    else if (state == DETAILS && !detFocus) play();
     else if (state == OPTIONS) {
         if (removeAsk) { bool yes = item == 1; removeAsk = false; if (yes) removeGame(); go(BROWSE); }
         else if (item == 3) { removeAsk = true; item = 0; redraw(); }
@@ -2559,7 +2640,7 @@ static void confirm() {
     }
     
 }
-static void back() { if (state == SWITCH) toOverlay(11); else if (state == TASKS) { if (!killPids.empty()) { killPids.clear(); redraw(); } else toOverlay(12); } else if (state == EMU) go(MENU); else if (picking) { picking = false; redraw(); } else if (state == INGAME) dismissOverlay(); else if ((state == SEARCH || state == FILTER) && games.empty()) { finderClear(); go(BROWSE); } else if (slideSel) { slideSel = false; redraw(); } else if (state == SETTINGS && inRight && editCurve < 0 && !editing) { inRight = 0; redraw(); } else if (state == UPDATE) { if (pickGames) { pickGames = 0; item = 7; redraw(); } else go(MENU); } else if (editCurve >= 0) { editCurve = -1; redraw(); } else if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
+static void back() { if (state == MENU && libMenu) menuAct(14); else if (state == SWITCH) toOverlay(11); else if (state == TASKS) { if (!killPids.empty()) { killPids.clear(); redraw(); } else toOverlay(12); } else if (state == EMU) go(MENU); else if (picking) { picking = false; redraw(); } else if (state == INGAME) dismissOverlay(); else if ((state == SEARCH || state == FILTER) && games.empty()) { finderClear(); go(BROWSE); } else if (slideSel) { slideSel = false; redraw(); } else if (state == SETTINGS && inRight && editCurve < 0 && !editing) { inRight = 0; redraw(); } else if (state == UPDATE) { if (pickGames) { pickGames = 0; item = 7; redraw(); } else go(MENU); } else if (editCurve >= 0) { editCurve = -1; redraw(); } else if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
 // The launching screen stays until another window fills the screen.
 static void watchLaunch() {
     ULONGLONG now = GetTickCount64();
@@ -2587,7 +2668,7 @@ typedef DWORD(WINAPI* PadFn)(DWORD, XINPUT_STATE*);
 static PadFn getPad = XInputGetState;
 static ULONGLONG now_() { return GetTickCount64(); }
 static void poll() {
-    if (hltbOn && state == DETAILS && trans >= 1 && !games.empty()) hltbWant(sel);
+    if (hltbOn && !games.empty() && !IsIconic(win) && ((state == DETAILS && trans >= 1) || (state == BROWSE && showTime && GetTickCount64() - moved > 600))) hltbWant(sel);   // waits for scrolling to stop
     if (state != SWITCH && !wins.empty()) clearWins();
     if (state != TASKS && (task.processes || taskFresh)) closeTasks();
     if (state == TASKS && taskFresh) takeSample();
@@ -2621,7 +2702,7 @@ static void poll() {
             p = !ms ? want : det ? std::min(1.f, p + dt_ / ms) : std::max(0.f, p - dt_ / ms);
             animating = true; redraw();
         };
-        if (state == DETAILS || state == BROWSE) { run(trans, det ? ldMs : lhMs); run(transC, det ? cdMs : chMs); }
+        if (state == DETAILS || state == BROWSE) { run(trans, det ? ldMs : lhMs); run(transC, det ? cdMs : chMs); run(transD, det ? cardInMs : cardOutMs); }
     }
     mediaUpdate((state == MENU || (state == INGAME && overlayPlayer != 2)) && page >= 1);     // start it after the slide
         if (state == LAUNCHING) { watchLaunch(); redraw(); }
@@ -2696,7 +2777,7 @@ static void poll() {
         bool row = std::abs(c - cam) > .003f || std::abs(x - selX) > .003f || titleT < 1;
         bool whole = fade < 1 || page < 1;
         if (GetTickCount64() - wideAt < 200) row = true;
-        animating = row || whole || ((state == BROWSE || state == DETAILS) && (trans != (state == DETAILS ? 1.f : 0.f) || transC != (state == DETAILS ? 1.f : 0.f)));
+        animating = row || whole || ((state == BROWSE || state == DETAILS) && (trans != (state == DETAILS ? 1.f : 0.f) || transC != (state == DETAILS ? 1.f : 0.f) || transD != (state == DETAILS ? 1.f : 0.f)));
         if (!scMode) {
             float a = scMs ? 1 - std::exp(-dt / (scMs * .22f)) : 1;    // 250 ms = the original feel
             selX = std::abs(x - selX) > .003f ? selX + (x - selX) * a : x;
@@ -2774,7 +2855,7 @@ static void poll() {
     if ((down & XINPUT_GAMEPAD_X) && state == SWITCH) switchClose();
     if ((down & XINPUT_GAMEPAD_X) && state == TASKS) askEnd();
     if ((down & XINPUT_GAMEPAD_Y) && state == TASKS) cycleSort();
-    if ((down & XINPUT_GAMEPAD_Y) && state == DETAILS) hltbNext();
+    if ((down & XINPUT_GAMEPAD_Y) && state == DETAILS && detFocus == 2) hltbNext();
     if ((down & XINPUT_GAMEPAD_X) && (state == SEARCH || state == FILTER)) finderClear();
     if ((down & XINPUT_GAMEPAD_X) && editCurve >= 0) presetCurve();
         if ((down & XINPUT_GAMEPAD_X) && state == EDIT && !editing) scrape();
@@ -2870,7 +2951,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         if (wp == VK_DELETE && state == SWITCH) { switchClose(); return 0; }
         if (wp == VK_DELETE && state == TASKS) { askEnd(); return 0; }
         if (wp == 'S' && state == TASKS) { cycleSort(); return 0; }
-        if (wp == 'C' && state == DETAILS) { hltbNext(); return 0; }
+        if (wp == 'C' && state == DETAILS && detFocus == 2) { hltbNext(); return 0; }
         if (wp == VK_ESCAPE && (state == SWITCH || state == TASKS)) { back(); return 0; }
         if (wp == VK_NEXT) { setTab(1); return 0; }
         if (wp == VK_F5 && state == EDIT) { scrape(); return 0; }
@@ -2882,6 +2963,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         else if (wp == VK_RETURN) confirm();
         else if (wp == VK_BACK) back();
         else if (wp == 'D' && state == BROWSE && !games.empty()) go(DETAILS);
+        else if (wp == VK_ESCAPE && state == MENU && libMenu) back();
         else if (wp == VK_ESCAPE) go(state == BROWSE ? MENU : BROWSE);
         return 0;
     case WM_DESTROY: freeArt(); PostQuitMessage(0); return 0;
@@ -2907,9 +2989,10 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int) {
     { const int n = listGpus(); for (auto& o : opts) if (o.v == &gpuChoice) o.hi = n; }    // before the saved value is clamped
     loadSettings();
     loadFont();
+    sortLibrary(); sel = pos = 0; selX = cam = 0; if (!games.empty()) accentTo = accentFor(0);
     loadStyles();
-    std::copy(&curves[0][0], &curves[0][0] + 44, &defCurves[0][0]);
-    for (int i = 0; i < 11; i++) {
+    std::copy(&curves[0][0], &curves[0][0] + 52, &defCurves[0][0]);
+    for (int i = 0; i < 13; i++) {
         wchar_t v[64]; GetPrivateProfileStringW(L"curve", curveNames[i], L"", v, 64, ini().c_str());
         int p[4]; if (swscanf(v, L"%d,%d,%d,%d", p, p + 1, p + 2, p + 3) == 4) std::copy(p, p + 4, curves[i]);
     }
