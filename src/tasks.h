@@ -119,6 +119,8 @@ static void switchPick() {
     const HWND to = wins[winSel].w;
     clearWins(); thaw();
     if (!IsWindow(to)) { openSwitcher(); return; }
+    // The window being left goes to the taskbar, without Windows choosing what comes forward.
+    if (!fromMenu && frontWnd && frontWnd != to && IsWindow(frontWnd)) ShowWindowAsync(frontWnd, SW_SHOWMINNOACTIVE);
     if (to == gameWnd) { menuAct(0); return; }
     awayWnd = to;
     leaveTo(to);

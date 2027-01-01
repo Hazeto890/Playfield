@@ -562,33 +562,51 @@ static Hltb hltbFetch(const wstring& query) {
     if (out.list.empty()) out.note = L"No HowLongToBeat match. Edit the game to set its title.";
     return out;
 }
-static void hltbSave(const wstring& id, const Hltb& h) {
-    const wstring file = data() + L"hltb.ini";
-    HANDLE f = CreateFileW(file.c_str(), GENERIC_WRITE, 0, 0, CREATE_NEW, 0, 0);
-    if (f != INVALID_HANDLE_VALUE) { DWORD n; WriteFile(f, "\xff\xfe", 2, &n, 0); CloseHandle(f); }
-    auto set = [&](const wstring& k, const wstring& v) { WritePrivateProfileStringW(id.c_str(), k.c_str(), v.c_str(), file.c_str()); };
-    WritePrivateProfileStringW(id.c_str(), 0, 0, file.c_str());
-    set(L"query", h.query); set(L"at", std::to_wstring(unixNow())); set(L"count", std::to_wstring(h.list.size())); set(L"pick", std::to_wstring(h.pick));
-    for (size_t i = 0; i < h.list.size(); i++) {
-        const HltbEntry& e = h.list[i];
-        set(std::to_wstring(i), std::to_wstring(e.main) + L"|" + std::to_wstring(e.plus) + L"|" + std::to_wstring(e.full) + L"|" + e.name);
+// data\hltb.tsv, one game per line: id, searched title, time fetched, chosen entry, then main|extra|all|name.
+static void hltbStore() {
+    std::string out;
+    auto clean = [](wstring v) { for (auto& c : v) if (c == L'\t' || c == L'\r' || c == L'\n') c = L' '; return utf8(v); };
+    for (auto& g : hltbCache) {
+        const Hltb& h = g.second;
+        if (!h.ready) continue;                              // failed lookups are not remembered
+        out += clean(g.first) + "\t" + clean(h.query) + "\t" + std::to_string(h.at) + "\t" + std::to_string(h.pick);
+        for (auto& e : h.list) out += "\t" + std::to_string(e.main) + "|" + std::to_string(e.plus) + "|" + std::to_string(e.full) + "|" + clean(e.name);
+        out += "\n";
     }
+    const wstring file = data() + L"hltb.tsv", next = file + L".tmp";
+    HANDLE f = CreateFileW(next.c_str(), GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD n = 0; const bool ok = WriteFile(f, out.data(), (DWORD)out.size(), &n, 0) && n == out.size();
+    CloseHandle(f);
+    if (ok) MoveFileExW(next.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);   // never leaves half a file
 }
-static bool hltbLoad(const wstring& id, const wstring& query, Hltb& h) {
-    const wstring file = data() + L"hltb.ini";
-    wchar_t v[512];
-    auto read = [&](const wchar_t* k) { GetPrivateProfileStringW(id.c_str(), k, L"", v, 512, file.c_str()); return wstring(v); };
-    if (read(L"query") != query || unixNow() - _wcstoui64(read(L"at").c_str(), 0, 10) > 30 * 86400ull) return false;
-    const int n = std::min(12, _wtoi(read(L"count").c_str()));
-    h = Hltb(); h.query = query; h.ready = true;
-    for (int i = 0; i < n; i++) {
-        const wstring line = read(std::to_wstring(i).c_str());
-        HltbEntry e{L"", 0, 0, 0}; int used = 0;
-        if (swscanf(line.c_str(), L"%d|%d|%d|%n", &e.main, &e.plus, &e.full, &used) == 3) { e.name = line.substr(used); h.list.push_back(e); }
+static void hltbLoadAll() {
+    HANDLE f = CreateFileW((data() + L"hltb.tsv").c_str(), GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    if (f == INVALID_HANDLE_VALUE) return;
+    std::string bytes_(GetFileSize(f, 0), 0); DWORD n = 0;
+    if (!bytes_.empty()) ReadFile(f, &bytes_[0], (DWORD)bytes_.size(), &n, 0);
+    CloseHandle(f);
+    wstring all(MultiByteToWideChar(CP_UTF8, 0, bytes_.data(), (int)n, 0, 0), 0);
+    if (!all.empty()) MultiByteToWideChar(CP_UTF8, 0, bytes_.data(), (int)n, &all[0], (int)all.size());
+    for (size_t from = 0, to; (to = all.find(L'\n', from)) != wstring::npos; from = to + 1) {
+        std::vector<wstring> col;
+        for (size_t a = from;;) {
+            const size_t tab = all.find(L'\t', a);
+            if (tab == wstring::npos || tab > to) { col.push_back(all.substr(a, to - a)); break; }
+            col.push_back(all.substr(a, tab - a)); a = tab + 1;
+        }
+        if (col.size() < 4) continue;
+        Hltb h; h.query = col[1]; h.at = _wcstoui64(col[2].c_str(), 0, 10); h.ready = true;
+        for (size_t i = 4; i < col.size(); i++) {
+            HltbEntry e{L"", 0, 0, 0}; int used = 0;
+            if (swscanf(col[i].c_str(), L"%d|%d|%d|%n", &e.main, &e.plus, &e.full, &used) == 3) { e.name = col[i].substr(used); h.list.push_back(e); }
+        }
+        if (h.list.empty()) {                                // "no match" is asked again after a month
+            if (unixNow() - h.at > 30 * 86400ull) continue;
+            h.note = L"No HowLongToBeat match. Edit the game to set its title.";
+        } else h.pick = std::max(0, std::min((int)h.list.size() - 1, _wtoi(col[3].c_str())));
+        hltbCache[col[0]] = h;
     }
-    h.pick = h.list.empty() ? 0 : std::max(0, std::min((int)h.list.size() - 1, _wtoi(read(L"pick").c_str())));
-    if (h.list.empty()) h.note = L"No HowLongToBeat match. Edit the game to set its title.";
-    return true;
 }
 static void hltbWant(int i) {
     static bool fetching; static ULONGLONG failedAt;
@@ -596,15 +614,16 @@ static void hltbWant(int i) {
     Hltb& h = hltbCache[id];
     if (h.busy || (h.ready && h.query == query)) return;
     if (h.query != query) h = Hltb();
-    if (h.note.empty() && hltbLoad(id, query, h)) { redraw(); return; }
     if (fetching || (!h.note.empty() && GetTickCount64() - failedAt < 60000)) return;     // one at a time; retry after a minute
     fetching = h.busy = true; h.query = query; redraw();
     std::thread([id, query, to = win] {
         const Hltb got = hltbFetch(query);
         auto* f = new std::function<void()>([id, got] {
             fetching = false;
-            if (got.ready) hltbSave(id, got); else failedAt = GetTickCount64();
-            hltbCache[id] = got; redraw();
+            Hltb keep = got; keep.at = unixNow();
+            hltbCache[id] = keep;
+            if (keep.ready) hltbStore(); else failedAt = GetTickCount64();
+            redraw();
         });
         if (!PostMessageW(to, WM_APP + 2, 0, (LPARAM)f)) delete f;
     }).detach();
@@ -614,6 +633,6 @@ static void hltbNext() {
     Hltb& h = hltbCache[games[sel].id];
     if (h.list.size() < 2) return;
     h.pick = (h.pick + 1) % (int)h.list.size();
-    WritePrivateProfileStringW(games[sel].id.c_str(), L"pick", std::to_wstring(h.pick).c_str(), (data() + L"hltb.ini").c_str());
+    hltbStore();
     redraw();
 }
