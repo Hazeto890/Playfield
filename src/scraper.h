@@ -420,3 +420,199 @@ static void drawScrape(float W, ID2D1SolidColorBrush* b) {
     text(status, 22, false, accent, {260, 1031, W - 80, 1065});
     hintsRight(W, {{Btn::B, L"Back", -1}});
 }
+
+// ---------------- HowLongToBeat ----------------
+// No public API: this follows what the howlongtobeatpy library does. Find the search address in the
+// site's own script, ask it for a short-lived token, then search.
+static std::string utf8(const wstring& w) {
+    std::string r(WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), 0, 0, 0, 0), 0);
+    if (!r.empty()) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &r[0], (int)r.size(), 0, 0);
+    return r;
+}
+// One session for all three requests, so cookies carry over.
+static std::string hltbGet(HINTERNET s, const wstring& path, const wstring& header, const std::string* post, DWORD& code) {
+    std::string out; code = 0;
+    HINTERNET c = WinHttpConnect(s, L"howlongtobeat.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    HINTERNET r = c ? WinHttpOpenRequest(c, post ? L"POST" : L"GET", path.c_str(), 0, 0, 0, WINHTTP_FLAG_SECURE) : 0;
+    const wstring head = L"Referer: https://howlongtobeat.com/\r\nOrigin: https://howlongtobeat.com\r\n" + header;
+    DWORD len = sizeof code;
+    if (r && WinHttpSendRequest(r, head.c_str(), (DWORD)-1, post ? (LPVOID)post->data() : 0, post ? (DWORD)post->size() : 0, post ? (DWORD)post->size() : 0, 0) &&
+        WinHttpReceiveResponse(r, 0) && WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, 0, &code, &len, 0) && code < 300) {
+        char buf[16384]; DWORD n = 0;
+        while (out.size() < 8u << 20 && WinHttpReadData(r, buf, sizeof buf, &n) && n) out.append(buf, n);
+    }
+    if (r) WinHttpCloseHandle(r); if (c) WinHttpCloseHandle(c);
+    return out;
+}
+// fetch("/api/xxx", { ... method: "POST" ... })
+static std::string hltbPath(const std::string& js) {
+    for (size_t at = js.find("fetch("); at != std::string::npos; at = js.find("fetch(", at + 6)) {
+        size_t p = at + 6;
+        while (p < js.size() && isspace((unsigned char)js[p])) p++;
+        if (p >= js.size() || (js[p] != '"' && js[p] != '\'') || js.compare(p + 1, 5, "/api/")) continue;
+        size_t q = p + 6;
+        while (q < js.size() && (isalnum((unsigned char)js[q]) || js[q] == '_' || js[q] == '/')) q++;
+        std::string path = js.substr(p + 1, q - p - 1);
+        const size_t quote = js.find_first_of("\"'", q), open = quote == std::string::npos ? quote : js.find('{', quote);
+        if (open == std::string::npos || open - quote > 8) continue;
+        const std::string opts_ = js.substr(open, js.find('}', open) - open);
+        const size_t m = opts_.find("method:");
+        if (m == std::string::npos || opts_.find("POST", m) > m + 12) continue;
+        while (!path.empty() && path.back() == '/') path.pop_back();
+        return path;
+    }
+    return "";
+}
+// Lower case words only, so "Title: Sub-title(TM)" and "Title Sub title" match.
+static std::vector<wstring> words(const wstring& s) {
+    std::vector<wstring> r; wstring w;
+    for (wchar_t c : s + L" ") {
+        if (iswalnum(c)) w += towlower(c);
+        else if (c != L'\'' && c != 0x2019 && !w.empty()) { r.push_back(w); w.clear(); }
+    }
+    return r;
+}
+static bool chapterWord(const wstring& w) { return w == L"chapter" || w == L"chapters" || w == L"episode" || w == L"act"; }
+static Hltb hltbFetch(const wstring& query) {
+    static std::string path;                    // found once per run; only one lookup runs at a time
+    Hltb out; out.query = query; out.ready = true;
+    HINTERNET s = WinHttpOpen(L"GameLauncher/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    auto fail = [&](const wchar_t* step, DWORD code) {
+        out.note = wstring(L"HowLongToBeat: ") + step + (code ? L" (HTTP " + std::to_wstring(code) + L")" : L" (no connection)");
+        out.ready = false; path.clear(); if (s) WinHttpCloseHandle(s); return out;
+    };
+    if (!s) return fail(L"network unavailable", 0);
+    DWORD code = 0;
+    if (path.empty()) {
+        const std::string home = hltbGet(s, L"/", L"", 0, code);
+        if (home.empty()) return fail(L"site did not answer", code);
+        for (size_t at = home.find("/_next/static/chunks/"); at != std::string::npos && path.empty(); at = home.find("/_next/static/chunks/", at + 1)) {
+            const size_t end = home.find_first_of("\"'\\ >", at);
+            const std::string src = home.substr(at, end - at);
+            if (src.size() < 3 || src.compare(src.size() - 3, 3, ".js")) continue;
+            DWORD c2; path = hltbPath(hltbGet(s, wstring(src.begin(), src.end()), L"", 0, c2));
+        }
+        if (path.empty()) path = "/api/s";
+    }
+    const wstring base(path.begin(), path.end());
+    FILETIME ft; GetSystemTimeAsFileTime(&ft);
+    const ULONGLONG ms = (((ULONGLONG)ft.dwHighDateTime << 32 | ft.dwLowDateTime) - 116444736000000000ULL) / 10000;
+    const J auth = parseText(hltbGet(s, base + L"/init?t=" + std::to_wstring(ms), L"", 0, code));
+    const wstring token = auth[L"token"].s;
+    if (token.empty()) return fail(L"could not get a token", code);
+    wstring key, val;
+    for (auto& f : auth.o) {
+        wstring n = f.first; CharLowerW(&n[0]);
+        if (n.find(L"key") != wstring::npos) key = f.second.s; else if (n.find(L"val") != wstring::npos) val = f.second.s;
+    }
+    const wstring header = L"Content-Type: application/json\r\nx-auth-token: " + token + L"\r\nx-hp-key: " + key + L"\r\nx-hp-val: " + val;
+    auto quoted = [](const wstring& w) {
+        std::string r = "\"";
+        for (char c : utf8(w)) { if (c == '"' || c == '\\') r += '\\'; if ((unsigned char)c >= 32) r += c; }
+        return r + "\"";
+    };
+    // "Name: Chapter 2" searches for "Name", so that every chapter is found.
+    const std::vector<wstring> q = words(query);
+    std::vector<wstring> stem;
+    for (auto& w : q) { if (chapterWord(w)) break; stem.push_back(w); }
+    if (stem.empty()) stem = q;
+    if (stem.empty()) { out.note = L"No HowLongToBeat match"; WinHttpCloseHandle(s); return out; }
+    struct Found { HltbEntry e; std::vector<wstring> w, alias; int popular; };
+    std::vector<Found> all; std::map<wstring, bool> seen_;
+    auto search = [&](const std::vector<wstring>& terms) {
+        std::string t;
+        for (auto& w : terms) t += (t.empty() ? "" : ",") + quoted(w);
+        std::string body = "{\"searchType\":\"games\",\"searchTerms\":[" + t + "],\"searchPage\":1,\"size\":20,\"searchOptions\":{\"games\":{\"userId\":0,\"platform\":\"\","
+            "\"sortCategory\":\"popular\",\"rangeCategory\":\"main\",\"rangeTime\":{\"min\":0,\"max\":0},\"gameplay\":{\"perspective\":\"\",\"flow\":\"\",\"genre\":\"\",\"difficulty\":\"\"},"
+            "\"rangeYear\":{\"max\":\"\",\"min\":\"\"},\"modifier\":\"\"},\"users\":{\"sortCategory\":\"postcount\"},\"lists\":{\"sortCategory\":\"follows\"},\"filter\":\"\",\"sort\":0,\"randomizer\":0},\"useCache\":true";
+        if (!key.empty()) body += "," + quoted(key) + ":" + quoted(val);
+        body += "}";
+        const std::string reply = hltbGet(s, base, header, &body, code);
+        if (reply.empty()) return false;
+        const J r = parseText(reply);
+        for (const J& g : r[L"data"].a) {
+            if (seen_[g[L"game_id"].s]) continue;
+            seen_[g[L"game_id"].s] = true;
+            all.push_back({{g[L"game_name"].s, _wtoi(g[L"comp_main"].s.c_str()), _wtoi(g[L"comp_plus"].s.c_str()), _wtoi(g[L"comp_100"].s.c_str())},
+                           words(g[L"game_name"].s), words(g[L"game_alias"].s), (int)all.size()});
+        }
+        return true;
+    };
+    if (!search(q)) return fail(L"search was refused", code);
+    for (const wchar_t* extra : {L"chapter", L"episode"}) { auto t = stem; t.push_back(extra); search(t); }
+    WinHttpCloseHandle(s);
+    // Shared words over all words; an exact title beats everything.
+    auto score = [&](const std::vector<wstring>& w) {
+        if (w == q) return 2.0;
+        int same = 0;
+        for (auto& x : q) if (std::find(w.begin(), w.end(), x) != w.end()) same++;
+        return (double)same / std::max<size_t>(1, q.size() + w.size() - same);
+    };
+    const Found* best = nullptr; double top = .45;
+    for (auto& f : all) { const double v = std::max(score(f.w), score(f.alias)); if (v > top) { top = v; best = &f; } }
+    if (best) out.list.push_back(best->e);
+    std::vector<HltbEntry> parts;
+    for (auto& f : all) {
+        if (&f == best || f.w.size() <= stem.size() || !std::equal(stem.begin(), stem.end(), f.w.begin())) continue;
+        if (std::any_of(f.w.begin() + stem.size(), f.w.end(), chapterWord)) parts.push_back(f.e);
+    }
+    std::sort(parts.begin(), parts.end(), [](const HltbEntry& a, const HltbEntry& b) { return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0; });
+    for (auto& p : parts) if (out.list.size() < 12) out.list.push_back(p);
+    if (out.list.empty()) out.note = L"No HowLongToBeat match. Edit the game to set its title.";
+    return out;
+}
+static void hltbSave(const wstring& id, const Hltb& h) {
+    const wstring file = data() + L"hltb.ini";
+    HANDLE f = CreateFileW(file.c_str(), GENERIC_WRITE, 0, 0, CREATE_NEW, 0, 0);
+    if (f != INVALID_HANDLE_VALUE) { DWORD n; WriteFile(f, "\xff\xfe", 2, &n, 0); CloseHandle(f); }
+    auto set = [&](const wstring& k, const wstring& v) { WritePrivateProfileStringW(id.c_str(), k.c_str(), v.c_str(), file.c_str()); };
+    WritePrivateProfileStringW(id.c_str(), 0, 0, file.c_str());
+    set(L"query", h.query); set(L"at", std::to_wstring(unixNow())); set(L"count", std::to_wstring(h.list.size())); set(L"pick", std::to_wstring(h.pick));
+    for (size_t i = 0; i < h.list.size(); i++) {
+        const HltbEntry& e = h.list[i];
+        set(std::to_wstring(i), std::to_wstring(e.main) + L"|" + std::to_wstring(e.plus) + L"|" + std::to_wstring(e.full) + L"|" + e.name);
+    }
+}
+static bool hltbLoad(const wstring& id, const wstring& query, Hltb& h) {
+    const wstring file = data() + L"hltb.ini";
+    wchar_t v[512];
+    auto read = [&](const wchar_t* k) { GetPrivateProfileStringW(id.c_str(), k, L"", v, 512, file.c_str()); return wstring(v); };
+    if (read(L"query") != query || unixNow() - _wcstoui64(read(L"at").c_str(), 0, 10) > 30 * 86400ull) return false;
+    const int n = std::min(12, _wtoi(read(L"count").c_str()));
+    h = Hltb(); h.query = query; h.ready = true;
+    for (int i = 0; i < n; i++) {
+        const wstring line = read(std::to_wstring(i).c_str());
+        HltbEntry e{L"", 0, 0, 0}; int used = 0;
+        if (swscanf(line.c_str(), L"%d|%d|%d|%n", &e.main, &e.plus, &e.full, &used) == 3) { e.name = line.substr(used); h.list.push_back(e); }
+    }
+    h.pick = h.list.empty() ? 0 : std::max(0, std::min((int)h.list.size() - 1, _wtoi(read(L"pick").c_str())));
+    if (h.list.empty()) h.note = L"No HowLongToBeat match. Edit the game to set its title.";
+    return true;
+}
+static void hltbWant(int i) {
+    static bool fetching; static ULONGLONG failedAt;
+    const wstring id = games[i].id, query = hltbQuery(i);
+    Hltb& h = hltbCache[id];
+    if (h.busy || (h.ready && h.query == query)) return;
+    if (h.query != query) h = Hltb();
+    if (h.note.empty() && hltbLoad(id, query, h)) { redraw(); return; }
+    if (fetching || (!h.note.empty() && GetTickCount64() - failedAt < 60000)) return;     // one at a time; retry after a minute
+    fetching = h.busy = true; h.query = query; redraw();
+    std::thread([id, query, to = win] {
+        const Hltb got = hltbFetch(query);
+        auto* f = new std::function<void()>([id, got] {
+            fetching = false;
+            if (got.ready) hltbSave(id, got); else failedAt = GetTickCount64();
+            hltbCache[id] = got; redraw();
+        });
+        if (!PostMessageW(to, WM_APP + 2, 0, (LPARAM)f)) delete f;
+    }).detach();
+}
+static void hltbNext() {
+    if (games.empty() || !hltbOn) return;
+    Hltb& h = hltbCache[games[sel].id];
+    if (h.list.size() < 2) return;
+    h.pick = (h.pick + 1) % (int)h.list.size();
+    WritePrivateProfileStringW(games[sel].id.c_str(), L"pick", std::to_wstring(h.pick).c_str(), (data() + L"hltb.ini").c_str());
+    redraw();
+}

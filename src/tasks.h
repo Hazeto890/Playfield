@@ -26,6 +26,58 @@ struct Win { HWND w; wstring title; HTHUMBNAIL thumb; };
 static std::vector<Win> wins;
 static int winSel;
 static ULONGLONG winsAt;
+// A small still of each window, taken while it is visible, shown once it is minimized.
+struct Snap { int w, h; std::vector<BYTE> px; };
+static std::map<HWND, Snap> snaps;
+static std::mutex snapLock;
+static std::atomic<bool> snapping;
+static void snapOne(HWND w) {
+    RECT r;
+    if (!IsWindow(w) || IsIconic(w) || IsHungAppWindow(w) || !GetWindowRect(w, &r)) return;
+    const int W = r.right - r.left, H = r.bottom - r.top;
+    if (W < 100 || H < 60 || W > 16384 || H > 16384) return;
+    const int sw = std::min(W, 480), sh = std::max(1, (int)((long long)H * sw / W));
+    auto dib = [](HDC dc, int x, int y, void** bits) {
+        BITMAPINFO bi{}; bi.bmiHeader = {sizeof(BITMAPINFOHEADER), x, -y, 1, 32, BI_RGB};
+        return CreateDIBSection(dc, &bi, DIB_RGB_COLORS, bits, 0, 0);
+    };
+    HDC screen = GetDC(0), full = CreateCompatibleDC(screen), tiny = CreateCompatibleDC(screen);
+    void *fp = 0, *tp = 0;
+    HBITMAP fb = dib(screen, W, H, &fp), tb = dib(screen, sw, sh, &tp);
+    if (fb && tb) {
+        HGDIOBJ of = SelectObject(full, fb), ot = SelectObject(tiny, tb);
+        if (PrintWindow(w, full, 2 /* PW_RENDERFULLCONTENT */)) {
+            SetStretchBltMode(tiny, HALFTONE);
+            StretchBlt(tiny, 0, 0, sw, sh, full, 0, 0, W, H, SRCCOPY);
+            GdiFlush();
+            Snap s{sw, sh, std::vector<BYTE>((BYTE*)tp, (BYTE*)tp + (size_t)sw * sh * 4)};
+            bool any = false;
+            for (size_t i = 0; i < s.px.size() && !any; i += 4) any = s.px[i] > 8 || s.px[i + 1] > 8 || s.px[i + 2] > 8;
+            if (any) { std::lock_guard<std::mutex> hold(snapLock); snaps[w] = std::move(s); }     // an all-black grab is a failed one
+        }
+        SelectObject(full, of); SelectObject(tiny, ot);
+    }
+    if (fb) DeleteObject(fb); if (tb) DeleteObject(tb);
+    DeleteDC(full); DeleteDC(tiny); ReleaseDC(0, screen);
+}
+static void snapGame() { if (IsWindow(gameWnd)) snapOne(gameWnd); }
+static BOOL CALLBACK addWindow(HWND w, LPARAM out);
+static void snapOthers() {
+    if (snapping.exchange(true)) return;
+    DWORD game = 0; if (IsWindow(gameWnd)) GetWindowThreadProcessId(gameWnd, &game);
+    std::vector<Win> list; EnumWindows(addWindow, (LPARAM)&list);
+    std::thread([list, game] {
+        {
+            std::lock_guard<std::mutex> hold(snapLock);
+            for (auto i = snaps.begin(); i != snaps.end();) if (!IsWindow(i->first)) i = snaps.erase(i); else ++i;
+        }
+        for (auto& w : list) {
+            DWORD pid = 0; GetWindowThreadProcessId(w.w, &pid);
+            if (!game || pid != game) snapOne(w.w);          // the game's process may be paused by now
+        }
+        snapping = false;
+    }).detach();
+}
 static void dropThumb(Win& w) { if (w.thumb) DwmUnregisterThumbnail(w.thumb); w.thumb = 0; }
 static void clearWins() { for (auto& w : wins) dropThumb(w); wins.clear(); }
 static BOOL CALLBACK addWindow(HWND w, LPARAM out) {          // the same windows Alt+Tab shows
@@ -54,7 +106,7 @@ static void listWindows() {
     redraw();
 }
 static void openSwitcher() {
-    clearWins(); go(SWITCH); listWindows();
+    snapOthers(); clearWins(); go(SWITCH); listWindows();
     winSel = wins.size() > 1 && wins[0].w == gameWnd ? 1 : 0;      // like Alt+Tab: start on the previous window
 }
 static void switchNav(int dx, int dy) {
@@ -98,20 +150,43 @@ static void drawSwitcher(float W, float k, ID2D1SolidColorBrush* b) {
         clipped(w.title, 18, on, on ? inkOn(pickColour(menuSel)) : 0xf5f5f5, {r.left + 16, r.top + 12, r.right - 16, r.top + 48});
         const D2D1_RECT_F area = {r.left + 10, r.top + 50, r.right - 10, r.bottom - 10};
         fill(b, area, 8, 0x000000, .55f);
-        // Windows draws the live preview itself, so no screenshot is copied or kept.
-        if (!IsIconic(w.w) && !w.thumb && DwmRegisterThumbnail(win, w.w, &w.thumb) != S_OK) w.thumb = 0;
+        // Windows draws the live preview itself. A minimized window uses the still taken while it was
+        // visible, else whatever Windows still holds; its label sits outside the picture.
+        const bool min_ = IsIconic(w.w) != 0;
+        D2D1_RECT_F box_ = area;
+        if (min_) {
+            box_.bottom -= 30;
+            text(L"Minimized", 18, true, 0xcccccc, {(area.left + area.right) / 2 - 48, box_.bottom + 3, area.right, area.bottom});
+        }
+        auto fit = [&](float zw, float zh) {
+            const float aw = box_.right - box_.left, ah = box_.bottom - box_.top, sc = std::min(aw / zw, ah / zh);
+            const float x = box_.left + (aw - zw * sc) / 2, y = box_.top + (ah - zh * sc) / 2;
+            return D2D1::RectF(x, y, x + zw * sc, y + zh * sc);
+        };
+        if (min_) {
+            std::lock_guard<std::mutex> hold(snapLock);
+            const auto sn = snaps.find(w.w);
+            ID2D1Bitmap* bm = nullptr;
+            if (sn != snaps.end() && SUCCEEDED(rt->CreateBitmap(D2D1::SizeU(sn->second.w, sn->second.h), sn->second.px.data(), sn->second.w * 4,
+                    D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)), &bm))) {
+                dropThumb(w);
+                rt->DrawBitmap(bm, fit((float)sn->second.w, (float)sn->second.h));
+                drop(bm);
+                continue;
+            }
+        }
+        if (!w.thumb && DwmRegisterThumbnail(win, w.w, &w.thumb) != S_OK) w.thumb = 0;
         SIZE z{};
-        if (w.thumb && !IsIconic(w.w) && DwmQueryThumbnailSourceSize(w.thumb, &z) == S_OK && z.cx > 0 && z.cy > 0) {
-            const float aw = area.right - area.left, ah = area.bottom - area.top, sc = std::min(aw / z.cx, ah / z.cy);
-            const float tw = z.cx * sc, th = z.cy * sc, x = area.left + (aw - tw) / 2, y = area.top + (ah - th) / 2;
+        if (w.thumb && DwmQueryThumbnailSourceSize(w.thumb, &z) == S_OK && z.cx > 0 && z.cy > (min_ ? 100 : 0)) {
+            const D2D1_RECT_F t = fit((float)z.cx, (float)z.cy);
             DWM_THUMBNAIL_PROPERTIES p{};
             p.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY;
-            p.rcDestination = {(LONG)(x * k), (LONG)(y * k), (LONG)((x + tw) * k), (LONG)((y + th) * k)};
+            p.rcDestination = {(LONG)(t.left * k), (LONG)(t.top * k), (LONG)(t.right * k), (LONG)(t.bottom * k)};
             p.fVisible = TRUE; p.opacity = 255;
             DwmUpdateThumbnailProperties(w.thumb, &p);
         } else {
             dropThumb(w);
-            text(IsIconic(w.w) ? L"Minimized" : L"No preview", 20, false, 0xaaaaaa, {(area.left + area.right) / 2 - 55, area.top + 92, area.right, area.bottom});
+            if (!min_) text(L"No preview", 20, false, 0xaaaaaa, {(area.left + area.right) / 2 - 55, area.top + 92, area.right, area.bottom});
         }
     }
     hintsRight(W, {{Btn::X, L"Close window", -1}, {Btn::A, L"Switch", -1}, {Btn::B, L"Back", -1}});
@@ -122,14 +197,15 @@ struct Proc { wstring name; std::vector<DWORD> pids; double cpu = 0, mem = 0, io
 struct Disk { wstring name; double active, read, write; };
 struct Sample {
     std::vector<Proc> procs; std::vector<Disk> disks;
-    double cpu = 0, mem = 0, memUsed = 0, memTotal = 0, commit = 0, commitMax = 0, down = 0, up = 0, gpu = 0;
+    double cpu = 0, mem = 0, memUsed = 0, memTotal = 0, commit = 0, commitMax = 0, down = 0, up = 0, gpu = 0, vram = 0, shared = 0;
     int processes = 0, threads = 0;
 };
 static std::mutex taskLock;
 static Sample shared_, task;                  // filled by the sampler / shown on screen
 static std::atomic<int> taskGen;
 static std::atomic<bool> taskFresh;
-static float hist[5][60];
+static float hist[6][60];
+static Gpu watched;                            // the adapter chosen in settings
 static int taskTab, taskSort, taskRow;
 static wstring taskSel, killName, taskNote;
 static std::vector<DWORD> killPids;
@@ -156,7 +232,8 @@ static BOOL CALLBACK addOwner(HWND w, LPARAM out) {
     if (!one.empty()) { DWORD pid = 0; GetWindowThreadProcessId(w, &pid); ((std::map<DWORD, bool>*)out)->emplace(pid, true); }
     return TRUE;
 }
-static void sampler(int gen) {
+static void sampler(int gen, Gpu gpu) {
+    auto mine = [&](const wchar_t* luid) { return gpu.tag.empty() || !_wcsnicmp(luid, gpu.tag.c_str(), gpu.tag.size()); };
     typedef LONG(NTAPI* Query)(int, void*, ULONG, ULONG*);
     const Query query = (Query)(void*)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation");
     HMODULE pdh = LoadLibraryW(L"pdh.dll");
@@ -164,11 +241,12 @@ static void sampler(int gen) {
     PDH_FN(PdhOpenQueryW); PDH_FN(PdhAddEnglishCounterW); PDH_FN(PdhCollectQueryData); PDH_FN(PdhGetFormattedCounterArrayW); PDH_FN(PdhCloseQuery);
 #undef PDH_FN
     PDH_HQUERY q = 0;
-    PDH_HCOUNTER c[6] = {};
-    const wchar_t* paths[6] = {L"\\PhysicalDisk(*)\\% Idle Time", L"\\PhysicalDisk(*)\\Disk Read Bytes/sec", L"\\PhysicalDisk(*)\\Disk Write Bytes/sec",
-        L"\\Network Interface(*)\\Bytes Received/sec", L"\\Network Interface(*)\\Bytes Sent/sec", L"\\GPU Engine(*)\\Utilization Percentage"};
+    PDH_HCOUNTER c[8] = {};
+    const wchar_t* paths[8] = {L"\\PhysicalDisk(*)\\% Idle Time", L"\\PhysicalDisk(*)\\Disk Read Bytes/sec", L"\\PhysicalDisk(*)\\Disk Write Bytes/sec",
+        L"\\Network Interface(*)\\Bytes Received/sec", L"\\Network Interface(*)\\Bytes Sent/sec", L"\\GPU Engine(*)\\Utilization Percentage",
+        L"\\GPU Adapter Memory(*)\\Dedicated Usage", L"\\GPU Adapter Memory(*)\\Shared Usage"};
     const bool have = PdhOpenQueryW_ && PdhAddEnglishCounterW_ && PdhCollectQueryData_ && PdhGetFormattedCounterArrayW_ && PdhCloseQuery_ && !PdhOpenQueryW_(0, 0, &q);
-    if (have) for (int i = 0; i < 6; i++) if (PdhAddEnglishCounterW_(q, paths[i], 0, &c[i])) c[i] = 0;
+    if (have) for (int i = 0; i < 8; i++) if (PdhAddEnglishCounterW_(q, paths[i], 0, &c[i])) c[i] = 0;
     auto read = [&](int i, const std::function<void(const wchar_t*, double)>& each) {
         DWORD bytes = 0, count = 0;
         if (!c[i] || PdhGetFormattedCounterArrayW_(c[i], PDH_FMT_DOUBLE, &bytes, &count, 0) != (PDH_STATUS)PDH_MORE_DATA) return;
@@ -205,9 +283,11 @@ static void sampler(int gen) {
             read(4, [&](const wchar_t*, double v) { s.up += v; });
             read(5, [&](const wchar_t* n, double v) {                 // pid_123_luid_..._eng_0_engtype_3D
                 const wchar_t* luid = wcsstr(n, L"_luid_");
-                if (!luid || wcsncmp(n, L"pid_", 4)) return;
+                if (!luid || wcsncmp(n, L"pid_", 4) || !mine(luid + 1)) return;
                 engines[luid] += v; byPid[{(DWORD)_wtoi(n + 4), luid}] += v;
             });
+            read(6, [&](const wchar_t* n, double v) { if (mine(n)) s.vram += v; });
+            read(7, [&](const wchar_t* n, double v) { if (mine(n)) s.shared += v; });
             for (auto& e : engines) s.gpu = std::max(s.gpu, std::min(100.0, e.second));
             for (auto& p : byPid) gpuOf[p.first.first] = std::max(gpuOf[p.first.first], std::min(100.0, p.second));
         }
@@ -257,7 +337,8 @@ static void openTasks() {
     task = Sample(); taskFresh = false; taskTab = 0; taskRow = 0; taskSel.clear(); killPids.clear(); taskNote.clear();
     memset(hist, 0, sizeof hist);
     go(TASKS);
-    std::thread(sampler, ++taskGen).detach();
+    watched = gpuPick();
+    std::thread(sampler, ++taskGen, watched).detach();
 }
 static void closeTasks() { ++taskGen; std::lock_guard<std::mutex> hold(taskLock); shared_ = Sample(); task = Sample(); taskFresh = false; }
 static void followRow() {
@@ -269,8 +350,8 @@ static void takeSample() {
     { std::lock_guard<std::mutex> hold(taskLock); task = std::move(shared_); shared_ = Sample(); taskFresh = false; }
     sortProcs(task.procs); followRow();
     double disk = 0; for (auto& d : task.disks) disk = std::max(disk, d.active);
-    const double v[5] = {task.cpu, task.mem, disk, task.down + task.up, task.gpu};
-    for (int i = 0; i < 5; i++) { memmove(hist[i], hist[i] + 1, 59 * sizeof(float)); hist[i][59] = (float)v[i]; }
+    const double v[6] = {task.cpu, task.mem, disk, task.down + task.up, task.gpu, watched.vram >= 536870912.0 ? task.vram : task.shared};
+    for (int i = 0; i < 6; i++) { memmove(hist[i], hist[i] + 1, 59 * sizeof(float)); hist[i][59] = (float)v[i]; }
     redraw();
 }
 static void taskNav(int dx, int dy) {
@@ -316,12 +397,14 @@ static void endTask() {
 }
 static wstring num(double v, const wchar_t* unit, int places = 1) { wchar_t t[48]; swprintf(t, 48, L"%.*f%ls", places, v, unit); return t; }
 static wstring bytes(double v) { return v >= 1073741824.0 ? num(v / 1073741824, L" GB") : v >= 1048576 ? num(v / 1048576, L" MB") : num(v / 1024, L" KB", 0); }
-static void graph(ID2D1SolidColorBrush* b, D2D1_RECT_F r, const float* v, float top, const wchar_t* title, const wstring& value, const wstring& sub) {
+static void graph(ID2D1SolidColorBrush* b, D2D1_RECT_F r, const float* v, float top, const wchar_t* title, const wstring& value, const wstring& sub, const std::vector<wstring>& more = {}) {
     fill(b, r, 14, 0x141416, .85f);
     text(title, 22, true, 0xf5f5f5, {r.left + 22, r.top + 16, r.right, r.top + 52});
     text(value, 34, true, accent, {r.left + 22, r.top + 52, r.right, r.top + 100});
     clipped(sub, 16, false, 0xbbbbbb, {r.left + 22, r.top + 104, r.right - 16, r.top + 134});
-    const D2D1_RECT_F g = {r.left + 22, r.top + 142, r.right - 22, r.bottom - 20};
+    float y = r.top + 130;
+    for (auto& m : more) { clipped(m, 16, false, 0xbbbbbb, {r.left + 22, y, r.right - 16, y + 28}); y += 26; }
+    const D2D1_RECT_F g = {r.left + 22, y + 12, r.right - 22, r.bottom - 20};
     b->SetColor(D2D1::ColorF(0xffffff, .12f));
     for (int i = 0; i <= 4; i++) { const float y = g.top + (g.bottom - g.top) * i / 4; rt->DrawLine({g.left, y}, {g.right, y}, b, 1); }
     b->SetColor(D2D1::ColorF(accent));
@@ -371,22 +454,21 @@ static void drawTasks(float W, ID2D1SolidColorBrush* b) {
         const float gap = 20, gw = (R - L - 2 * gap) / 3, gh = 370;
         auto cell = [&](int i) { const float x = L + (i % 3) * (gw + gap), y = 196 + (i / 3) * (gh + gap); return D2D1::RectF(x, y, x + gw, y + gh); };
         float peak = 1048576; for (float v : hist[3]) peak = std::max(peak, v);
-        graph(b, cell(0), hist[0], 100, L"CPU", num(task.cpu, L"%", 0), std::to_wstring(task.processes) + L" processes, " + std::to_wstring(task.threads) + L" threads");
-        graph(b, cell(1), hist[1], 100, L"Memory", bytes(task.memUsed) + L" / " + bytes(task.memTotal), L"Committed " + bytes(task.commit) + L" / " + bytes(task.commitMax));
-        graph(b, cell(2), hist[2], 100, L"Disk active time", num(disk, L"%", 0), L"Read " + bytes(rd) + L"/s    Write " + bytes(wr) + L"/s");
-        graph(b, cell(3), hist[3], peak, L"Network", bytes(task.down + task.up) + L"/s", L"Down " + bytes(task.down) + L"/s    Up " + bytes(task.up) + L"/s");
-        graph(b, cell(4), hist[4], 100, L"GPU", num(task.gpu, L"%", 0), L"Busiest GPU engine");
-        const D2D1_RECT_F d = cell(5);
-        fill(b, d, 14, 0x141416, .85f);
-        text(L"Disks and uptime", 22, true, 0xf5f5f5, {d.left + 22, d.top + 16, d.right, d.top + 52});
-        float y = d.top + 62;
-        for (int i = 0; i < (int)task.disks.size() && i < 4; i++, y += 62) {
-            const Disk& k = task.disks[i];
-            clipped(L"Disk " + k.name + L"    " + num(k.active, L"%", 0), 19, true, 0xf5f5f5, {d.left + 22, y, d.right - 16, y + 30});
-            clipped(L"Read " + bytes(k.read) + L"/s    Write " + bytes(k.write) + L"/s", 16, false, 0xbbbbbb, {d.left + 22, y + 28, d.right - 16, y + 56});
-        }
         const ULONGLONG up = GetTickCount64() / 60000;
-        text(L"Up " + std::to_wstring(up / 1440) + L"d " + std::to_wstring(up / 60 % 24) + L"h " + std::to_wstring(up % 60) + L"m", 18, false, 0xbbbbbb, {d.left + 22, d.bottom - 40, d.right, d.bottom});
+        graph(b, cell(0), hist[0], 100, L"CPU", num(task.cpu, L"%", 0), std::to_wstring(task.processes) + L" processes, " + std::to_wstring(task.threads) + L" threads",
+              {L"Up " + std::to_wstring(up / 1440) + L"d " + std::to_wstring(up / 60 % 24) + L"h " + std::to_wstring(up % 60) + L"m"});
+        graph(b, cell(1), hist[1], 100, L"Memory", bytes(task.memUsed) + L" / " + bytes(task.memTotal), L"Committed " + bytes(task.commit) + L" / " + bytes(task.commitMax));
+        std::vector<wstring> each;
+        for (int i = 0; i < (int)task.disks.size() && i < 4; i++) {
+            const Disk& d = task.disks[i];
+            each.push_back(L"Disk " + d.name + L"   " + num(d.active, L"%", 0) + L"   R " + bytes(d.read) + L"/s   W " + bytes(d.write) + L"/s");
+        }
+        graph(b, cell(2), hist[2], 100, L"Disk active time", num(disk, L"%", 0), L"Read " + bytes(rd) + L"/s    Write " + bytes(wr) + L"/s", each);
+        graph(b, cell(3), hist[3], peak, L"Network", bytes(task.down + task.up) + L"/s", L"Down " + bytes(task.down) + L"/s    Up " + bytes(task.up) + L"/s");
+        graph(b, cell(4), hist[4], 100, L"GPU", num(task.gpu, L"%", 0), watched.name);
+        const bool own = watched.vram >= 536870912.0;          // integrated graphics borrows system memory
+        graph(b, cell(5), hist[5], (float)std::max(1.0, own ? watched.vram : task.memTotal / 2), L"VRAM usage",
+              own ? bytes(task.vram) + L" / " + bytes(watched.vram) : bytes(task.shared), own ? L"Shared memory in use " + bytes(task.shared) : L"Shared memory (integrated graphics)");
     }
     if (!taskNote.empty()) text(taskNote, 20, false, 0xf5f5f5, {L, 978, R, 1012});
     if (!killPids.empty()) {
