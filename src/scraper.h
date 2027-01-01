@@ -234,13 +234,12 @@ static wstring detailsId(const wstring& name) {
 }
 static std::vector<std::pair<int, wstring>> detailsOf(const wstring& id, bool useIgdb = hasIgdb()) {
     if (useIgdb) {
-        J r = igdb("fields aggregated_rating,rating,age_ratings.*,age_ratings.organization.name,age_ratings.rating_category.rating,summary,genres.name,platforms.name,first_release_date,involved_companies.developer,involved_companies.publisher,involved_companies.company.name; where id = " +
+        J r = igdb("fields name,aggregated_rating,rating,age_ratings.*,age_ratings.organization.name,age_ratings.rating_category.rating,summary,genres.name,first_release_date,involved_companies.developer,involved_companies.publisher,involved_companies.company.name; where id = " +
                    std::to_string(_wtoi(id.c_str())) + ";");
         J g = r.a.empty() ? J() : r.a[0];
         auto add = [](wstring& to, const wstring& v) { to += (to.empty() ? L"" : L", ") + v; };
-        wstring genres, platforms, dev, pub, date;
+        wstring genres, dev, pub, date;
         for (auto& x : g[L"genres"].a) add(genres, x[L"name"].s);
-        for (auto& x : g[L"platforms"].a) add(platforms, x[L"name"].s);
         for (auto& x : g[L"involved_companies"].a) {
             if (x[L"developer"].s == L"true") add(dev, x[L"company"][L"name"].s);
             if (x[L"publisher"].s == L"true") add(pub, x[L"company"][L"name"].s);
@@ -261,15 +260,17 @@ static std::vector<std::pair<int, wstring>> detailsOf(const wstring& id, bool us
             if ((org == L"PEGI" || org == L"ESRB") && !r_.empty() && (age.empty() || org == L"PEGI")) age = org + L" " + r_;
         }
         auto score = [&](const wchar_t* k) { return g[k].s.empty() ? wstring() : std::to_wstring((int)(_wtof(g[k].s.c_str()) + .5)); };
-        return {{15, age}, {-1, score(L"aggregated_rating")}, {-2, score(L"rating")}, {7, g[L"summary"].s}, {10, platforms}, {11, genres}, {12, dev}, {13, pub}, {14, date}};
+        return {{0, g[L"name"].s}, {15, age}, {-1, score(L"aggregated_rating")}, {-2, score(L"rating")}, {7, g[L"summary"].s}, {11, genres}, {12, dev}, {13, pub}, {14, date}};
     }
     J d = steamDetails(id);
     auto join = [](const J& l, const wchar_t* k) { wstring r; for (auto& x : l.a) r += (r.empty() ? L"" : L", ") + (k ? x[k].s : x.s); return r; };
     const wstring need = d[L"required_age"].s;
-    return {{15, _wtoi(need.c_str()) > 0 ? L"PEGI " + need : L""}, {-1, d[L"metacritic"][L"score"].s}, {7, d[L"short_description"].s}, {11, join(d[L"genres"], L"description")},
+    return {{0, d[L"name"].s}, {15, _wtoi(need.c_str()) > 0 ? L"PEGI " + need : L""}, {-1, d[L"metacritic"][L"score"].s}, {7, d[L"short_description"].s}, {11, join(d[L"genres"], L"description")},
         {12, join(d[L"developers"], 0)}, {13, join(d[L"publishers"], 0)}, {14, d[L"release_date"][L"date"].s}};
 }
-static void setFields(int game, const std::vector<std::pair<int, wstring>>& v) {
+static void setFields(int game, std::vector<std::pair<int, wstring>> v) {
+    for (auto& x : v) if (x.first == 0)                      // store titles without trademark signs
+        x.second.erase(std::remove_if(x.second.begin(), x.second.end(), [](wchar_t c) { return c == 0x2122 || c == 0xAE || c == 0xA9; }), x.second.end());
     for (auto& x : v) if (x.first < 0 && !x.second.empty()) put(game, x.first == -1 ? L"critic" : L"score", x.second);
     for (auto& x : v) for (auto& f : fields) if (f.col == x.first && !x.second.empty()) { games[game].f[f.col] = x.second; put(game, f.key, x.second); }
 }
