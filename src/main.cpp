@@ -38,7 +38,7 @@ static int bgMode = 1, bgHeight = 75, glow = 5, thick = 4, showLogo = 1;
 static ULONGLONG wideAt;
 static int spacing = 16;
 static int scCurve = 0, scMs = 250, bgStyle, bgCurve = 1, bgMs = 450, lgStyle, lgCurve = 2, lgMs = 250, mnCurve = 3, mnMs = 140, artMs = 180;
-static int barAlpha = 100, detStyle, hltbCard, detSplit = 64;
+static int barAlpha = 100, detStyle, hltbCard, detSplit = 64, cardSide, cardBottom = 14;
 static const wchar_t* hltbCardNames[] = {L"Same card", L"Own card"};
 static const wchar_t* detStyleNames[] = {L"Bar", L"Cards"};
 static int btnW = 330, btnRound = 36, zone = -1, mirSel, mirAll, barStyle = 3, barH = 53, iconPct = 100, hintSize = 20, hintBold;
@@ -101,7 +101,10 @@ static int scraping;
 static int loopMin = 8;                 // shorter lists have no return-to-start card
 static bool loops() { return looping && (int)games.size() >= loopMin; }
 static bool noResult;                   // the search or filter matches nothing; the last list is kept underneath
-static float searchT;                   // 0 closed .. 1 the search bar and keyboard are fully out
+static bool filtering();
+static float searchT, barT;             // keyboard / search bar: 0 closed .. 1 fully out
+static size_t caret;                    // typing position in the search text
+static const float BAR_W = 520;
 static int slots() { return (int)games.size() + (loops() ? 1 : 0); }
 static int wrap(int i) { return (i % slots() + slots()) % slots(); }
 static bool grab;                            // controller is adjusting the colour box or hue
@@ -606,7 +609,7 @@ static Opt opts[] = {
     {L"Play text offset",L"playoff",&playOff,-100,100,2,4,0}, {L"Aero side buttons",L"btnaero",&btnAero,0,1,1,4,onNames}, {L"Title below cover",L"showtitle",&showTitle,0,1,1,4,onNames}, {L"Play details below cover",L"showplayed",&showPlayed,0,1,1,4,onNames}, {L"Cover list bottom margin",L"marginb",&marB,40,260,4,4,0}, {L"Cover list left margin",L"marginl",&marL,0,240,4,4,0}, {L"Cover list right margin",L"marginr",&marR,0,240,4,4,0}, {L"Mirror distance",L"mirrorgap",&mirGap,0,60,2,4,0}, {L"Performance overlay hotkey (RTSS)",L"osdkey",&osdKey,0,3,1,4,osdNames}, {L"Hint bar on main screen",L"mainhints",&mainHints,0,1,1,4,onNames},
     {L"Button top highlight",L"topline",&topLine,0,1,1,4,onNames}, {L"Play button glow",L"playglow",&playGlow,0,1,1,4,glowModes}, {L"Aero stat boxes",L"stataero",&statAero,0,1,1,4,onNames}, {L"HLTB time to show",L"hltbshow",&hltbShow,0,2,1,2,hltbShowNames}, {L"Stat boxes above Play",L"showtime",&showTime,0,1,1,4,onNames}, {L"Button highlight %",L"hialpha",&hiAlpha,0,100,5,4,0}, {L"Button shadow %",L"loalpha",&loAlpha,0,100,5,4,0}, {L"Sharp highlight edge",L"hisharp",&hiSharp,0,1,1,4,onNames}, {L"Genre below cover",L"showgenre",&showGenre,0,1,1,4,onNames}, {L"Left edge of logo and buttons",L"contentx",&contentX,16,200,4,4,0}, {L"Letter spacing under logo",L"linespace",&lineSpace,0,14,1,4,0}, {L"Capitals under logo",L"linecaps",&lineCaps,0,1,1,4,onNames}, {L"Age rating box",L"showage",&showAge,0,1,1,4,onNames}, {L"Age rating system",L"agemode",&ageMode,0,1,1,4,ageNames}, {L"Use custom offsets",L"shifton",&shiftOn,0,1,1,4,onNames}, {L"Logo X",L"logox",&logoDX,-60,800,4,4,0}, {L"Logo Y",L"logoy",&logoDY,-300,200,4,4,0},
     {L"Developer line X",L"subx",&subDX,-60,800,4,4,0}, {L"Developer line Y",L"suby",&subDY,-300,200,4,4,0}, {L"Stat boxes X",L"statx",&statDX,-60,800,4,4,0}, {L"Stat boxes Y",L"staty",&statDY,-300,200,4,4,0},
-    {L"HowLongToBeat times",L"hltb",&hltbOn,0,1,1,4,onNames}, {L"HowLongToBeat section",L"hltbcard",&hltbCard,0,1,1,4,hltbCardNames}, {L"Left section width %",L"detsplit",&detSplit,40,80,2,4,0}, {L"Details layout",L"detstyle",&detStyle,0,1,1,4,detStyleNames}, {L"Details bar height",L"deth",&detH,160,520,15,4,0}, {L"Details bar colour",L"detcolor",&detColour,0,7,1,4,boxNames}, {L"Details bar opacity %",L"detalpha",&detAlpha,0,100,5,4,0}, {L"Line under logo",L"submode",&subMode,0,1,1,4,subNames}, {L"Title side margin",L"titlemx",&titleMX,-60,200,4,4,0}, {L"Title top margin",L"titlemy",&titleMY,-30,80,2,4,0}, {L"Title to details gap",L"titlegap",&titleGap,-10,60,2,4,0},
+    {L"HowLongToBeat times",L"hltb",&hltbOn,0,1,1,4,onNames}, {L"HowLongToBeat section",L"hltbcard",&hltbCard,0,1,1,4,hltbCardNames}, {L"Left section width %",L"detsplit",&detSplit,40,80,2,4,0}, {L"Card side margin (extra)",L"cardside",&cardSide,-40,300,4,4,0}, {L"Card bottom margin",L"cardbot",&cardBottom,0,100,2,4,0}, {L"Details layout",L"detstyle",&detStyle,0,1,1,4,detStyleNames}, {L"Details bar height",L"deth",&detH,160,520,15,4,0}, {L"Details bar colour",L"detcolor",&detColour,0,7,1,4,boxNames}, {L"Details bar opacity %",L"detalpha",&detAlpha,0,100,5,4,0}, {L"Line under logo",L"submode",&subMode,0,1,1,4,subNames}, {L"Title side margin",L"titlemx",&titleMX,-60,200,4,4,0}, {L"Title top margin",L"titlemy",&titleMY,-30,80,2,4,0}, {L"Title to details gap",L"titlegap",&titleGap,-10,60,2,4,0},
     {L"Play triangle size %",L"trisize",&triSize,50,200,5,4,0}, {L"Triangle to text",L"trigap",&triGap,0,60,2,4,0}, {L"Aero button brightness",L"aerotone",&aeroTone,-80,80,5,4,0}, {L"Aero follows left gradient",L"aeroleft",&aeroLeft,0,1,1,4,onNames},
     {L"Small button size",L"smsize",&smSize,36,120,3,4,0}, {L"Gap between small buttons",L"smgap",&smGap,0,60,2,4,0}, {L"Gap after Play button",L"playgap",&playGap,0,80,2,4,0}, {L"Small button icon size %",L"iconsm",&iconSize,50,170,5,4,0},
     {L"Small button colour",L"smcolor",&smColor,0,7,1,4,boxNames}, {L"Small button opacity %",L"smalpha",&smAlpha,0,100,5,4,0}, {L"Small button outline",L"smline",&smLine,0,1,1,4,onNames},
@@ -677,7 +680,7 @@ static const Group groups[] = {
     {2, L"Game info", L"#Logo logo logosize submode #Placement contentx shifton logox logoy subx suby statx staty #Line under logo linespace linecaps showage agemode #Under cover showtitle showplayed showgenre titlemx titlemy titlegap #Above buttons showtime hltbshow stataero stcolor stalpha"},
     {2, L"Buttons", L"#Play btnw btnh btnround playoff trisize trigap playgap #Small buttons smsize smgap iconsm smcolor smalpha smline #Selector bselcolor bthick btngap bglow playglow #Highlight topline hialpha loalpha hisharp #Aero playaero btnaero aerotone aeroleft"},
     {2, L"Hint bar", L"#Bar mainhints barstyle baralpha barheight bartone bargloss barline #Text hintedge hintpad iconsize hintsize hintbold hintcaps hintshadow #Show h0 h1 h2 h3 h4"},
-    {2, L"Details page", L"#Layout detstyle hltb hltbcard detsplit #Bar deth detcolor detalpha cardaero cardtone cardgrad"},
+    {2, L"Details page", L"#Layout detstyle hltb hltbcard detsplit cardside cardbot #Bar deth detcolor detalpha cardaero cardtone cardgrad"},
     {2, L"Media player", L"playeraero cardx cardy playersize"},
     {3, L"Scrolling", L"scmode scms q0 c0"}, {3, L"Background", L"bgstyle bgms q1 c1"}, {3, L"Logo", L"lgstyle lgms q2 c2"}, {3, L"Menus", L"mnms q3 c3"},
     {3, L"Cover picture", L"imgms q6 c6"}, {3, L"To details", L"covd cdms c7 ldms c8 cardm cardms c11"}, {3, L"To home", L"covh chms c9 lhms c10 cardmh cardmsh c12"},
@@ -798,6 +801,12 @@ static wstring subLine(int i) {
 static float textWidth(const wstring& s, float size, bool bold);
 static float centred(const wstring& t, const wchar_t* family, float size, UINT32 colour, float x, float cy, float alpha = 1, bool measure = false);
 static void ringAround(ID2D1SolidColorBrush* b, D2D1_RECT_F r, float rad, int gap, int th, int gl, int colour, float fade_ = 1, bool ring = true);
+static std::vector<wstring> platforms();
+// Where a small button really is once the search bar has pushed it (n: 1 search, 2 filter).
+static D2D1_RECT_F barShift(D2D1_RECT_F q, int n) {
+    if (n == 1) q.right += barT * BAR_W; else if (n == 2) { q.left += barT * BAR_W; q.right += barT * BAR_W; }
+    return q;
+}
 static void homeButtons(float W, float top, ID2D1SolidColorBrush* b) {
     fam = 3; const float bh = (float)btnH, by0 = top;
             const float pr = std::min((float)btnRound, bh / 2);
@@ -843,8 +852,7 @@ static void homeButtons(float W, float top, ID2D1SolidColorBrush* b) {
             }
             for (int n = 0; n < 3; n++) {
                 D2D1_RECT_F q = square(n);
-                const float grow = searchT * 520;            // the search button opens out; the filter button steps aside
-                if (n == 1) q.right += grow; else if (n == 2) { q.left += grow; q.right += grow; }
+                q = barShift(q, n);                          // the search button opens out; the filter button steps aside
                 const float sr = std::min((float)btnRound, smSize / 2.f);
                 if (btnAero) aeroFill(W, {q, sr, sr}, aeroTone, aeroLeft != 0, false);
                 b->SetColor(D2D1::ColorF(boxColour(smColor), smAlpha / 100.f)); rt->FillRoundedRectangle({q, sr, sr}, b);
@@ -856,15 +864,22 @@ static void homeButtons(float W, float top, ID2D1SolidColorBrush* b) {
                     centred(L"\xE713", L"Segoe MDL2 Assets", 36 * u, 0xffffff, cx - gw / 2, cy, 1);
                     b->SetColor(D2D1::ColorF(0xffffff));
                 } else if (n == 1) { rt->DrawEllipse({{cx - 4 * u, cy - 4 * u}, 11 * u, 11 * u}, b, 4 * u); rt->DrawLine({cx + 4 * u, cy + 4 * u}, {cx + 16 * u, cy + 16 * u}, b, 5 * u); }
-                if (n == 1 && searchT > 0) {
+                if (n == 1 && barT > 0) {
                     const float from = q.left + smSize, to = q.right - 16;
                     const wstring found_ = noResult ? L"No result" : std::to_wstring(games.size()) + (games.size() == 1 ? L" game" : L" games");
-                    const float cw_ = centred(found_, 0, 16, 0, 0, 0, 1, true), tw = centred(query.empty() ? wstring(L"Search games") : query + L"|", 0, 22, 0, 0, 0, 1, true);
-                    rt->PushAxisAlignedClip({from, q.top, to - cw_ - 14, q.bottom}, D2D1_ANTIALIAS_MODE_ALIASED);
-                    const float room = to - cw_ - 14 - from;      // a long query keeps its end in view
-                    centred(query.empty() ? wstring(L"Search games") : query + L"|", 0, 22, query.empty() ? 0x9aa0a6 : 0xffffff, from - std::max(0.f, tw - room), cy, searchT);
+                    wstring shown = query, extra;                  // what is typed, then the filters that are on
+                    if (state == SEARCH) shown.insert(std::min(caret, shown.size()), L"|");
+                    if (showOnly) extra = showOnly == 1 ? L"Played" : L"Never played";
+                    if (platAt) { const auto p = platforms(); if (platAt < (int)p.size()) extra += (extra.empty() ? L"" : L"  \u00B7  ") + p[platAt]; }
+                    if (!extra.empty()) shown += (shown.empty() ? L"" : L"  \u00B7  ") + extra;
+                    const bool hint_ = query.empty() && extra.empty();
+                    if (hint_) shown = L"Search games";
+                    const float cw_ = centred(found_, 0, 16, 0, 0, 0, 1, true), room = to - cw_ - 14 - from;
+                    const float upto = centred(state == SEARCH && !hint_ ? query.substr(0, std::min(caret, query.size())) + L"|" : shown, 0, 22, 0, 0, 0, 1, true);
+                    rt->PushAxisAlignedClip({from, q.top, from + std::max(0.f, room), q.bottom}, D2D1_ANTIALIAS_MODE_ALIASED);
+                    centred(shown, 0, 22, hint_ ? 0x9aa0a6 : 0xffffff, from - std::max(0.f, upto - room), cy, barT);    // the caret stays in view
                     rt->PopAxisAlignedClip();
-                    if (to - cw_ > from) centred(found_, 0, 16, 0x9aa0a6, to - cw_, cy, searchT);
+                    if (to - cw_ > from) centred(found_, 0, 16, 0x9aa0a6, to - cw_, cy, barT);
                 }
                 if (n == 2) for (int d = 0; d < 3; d++) rt->FillRectangle({cx - (17 - d * 5) * u, cy + (d * 10 - 13) * u, cx + (17 - d * 5) * u, cy + (d * 10 - 8) * u}, b);
             }
@@ -939,6 +954,7 @@ static void drawStats(float x0, float top, float right, float show) {
     fam = 0;
 }
 // HowLongToBeat beside the description: a title line, then the three times side by side.
+static float textHeight(const wstring& s, float size, float width);
 static void drawHltb(D2D1_RECT_F r, float show) {
     const auto found_ = hltbCache.find(games[sel].id);
     const Hltb* h = found_ == hltbCache.end() ? nullptr : &found_->second;
@@ -949,6 +965,14 @@ static void drawHltb(D2D1_RECT_F r, float show) {
         if (h->list.size() > 1) head += L"   (" + std::to_wstring(h->pick + 1) + L"/" + std::to_wstring(h->list.size()) + L")";
     }
     rt->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED);
+    if (!games[sel].f[11].empty()) {                       // genres first, HowLongToBeat under them
+        const float gh = std::max(24.f, std::min(48.f, textHeight(games[sel].f[11], 18, r.right - r.left)));
+        text(L"GENRES", 14, true, lighten(accent), {r.left, r.top, r.right, r.top + 22}, show);
+        rt->PushAxisAlignedClip({r.left, r.top + 22, r.right, r.top + 22 + gh}, D2D1_ANTIALIAS_MODE_ALIASED);
+        text(games[sel].f[11], 18, false, 0xdde1e6, {r.left, r.top + 22, r.right, r.top + 22 + 200}, show);
+        rt->PopAxisAlignedClip();
+        r.top += 22 + gh + 14;
+    }
     text(head, 14, true, lighten(accent), {r.left, r.top, r.left + 2000, r.top + 22}, show);
     if (!has) text(!h || h->busy || h->note.empty() ? L"Looking it up\u2026" : h->note, 18, false, 0xbbbbbb, {r.left, r.top + 34, r.right, r.bottom}, show);
     else {
@@ -975,10 +999,6 @@ static void drawHltb(D2D1_RECT_F r, float show) {
             drop(p);
             text(std::to_wstring((int)(done * 100 + .5)) + L"% of " + hltbShowNames[hltbShow], 15, false, 0xbbbbbb, {r.left, r.top + 116, r.right, r.top + 140}, show);
         }
-    }
-    if (!games[sel].f[11].empty()) {
-        text(L"GENRES", 14, true, lighten(accent), {r.left, r.top + 154, r.right, r.top + 176}, show);
-        text(games[sel].f[11], 18, false, 0xdde1e6, {r.left, r.top + 178, r.right, r.bottom}, show);
     }
     rt->PopAxisAlignedClip();
 }
@@ -1017,14 +1037,14 @@ static void focusRing(ID2D1SolidColorBrush* b, D2D1_RECT_F desc, D2D1_RECT_F bea
 // Floating card(s) that rise from below; the hint bar stays as it is.
 static void drawOneCard(float W, float e, ID2D1SolidColorBrush* b) {
     const float rise = (1 - e) * (detH + barH), show = std::max(0.f, std::min(1.f, e * 2 - .6f));
-    const float T = 1080.f - barH - detH + rise, B = 1080.f - barH - 14 + rise, rad = (float)std::max(8, corner);
+    const float T = 1080.f - barH - detH + rise, B = 1080.f - barH - cardBottom + rise, rad = (float)std::max(8, corner);
     auto card = [&](D2D1_RECT_F r) {
         const D2D1_ROUNDED_RECT q = {r, rad, rad};
         if (cardAero) aeroFill(W, q, cardTone, cardGrad != 0, false);
         b->SetColor(D2D1::ColorF(boxColour(detColour), detAlpha / 100.f)); rt->FillRoundedRectangle(q, b);
         b->SetColor(D2D1::ColorF(1, 1, 1, .22f)); rt->DrawRoundedRectangle(q, b, 1);
     };
-    const float x0 = (float)contentX, L = x0 - 28;
+    const float L = std::max(0.f, contentX - 28.f + cardSide), x0 = L + 28;
     // With HowLongToBeat the row spans the screen and the setting places the divider.
     const float R = hltbOn ? std::max(L + 900, W - std::max(24.f, L)) : std::min(W - 40, x0 + W * .66f);
     const float split = L + (R - L) * detSplit / 100.f;
@@ -1240,7 +1260,7 @@ static void sortLibrary() {
     games.swap(sorted);
     for (int& q : queue) if (q >= 0 && q < n) q = to[q];
     if (playing >= 0 && playing < n) playing = to[playing];
-    freeArt(); sel = sel >= 0 && sel < n ? to[sel] : 0; pos = sel; selX = cam = (float)sel; wOld = -1; accentTo = accentFor(sel);
+    freeArt(); found.clear(); sel = sel >= 0 && sel < n ? to[sel] : 0; pos = sel; selX = cam = (float)sel; wOld = -1; accentTo = accentFor(sel);
 }
 static void rebuild() {
     if (autoBusy) { MessageBeep(MB_ICONWARNING); return; }
@@ -1275,31 +1295,85 @@ static void rebuild() {
         if (c.second && to != at.end()) kept[c.first - old + to->second] = c.second; else drop(c.second);
     }
     covers.swap(kept); gen++;                                  // loads still running belong to the old order
-    queue.clear(); found.clear(); playing = -1; sel = pos = wCur = 0; selX = cam = 0; wOld = -1;
+    std::map<int, UINT32> colours;                              // picked from the art, which is not reloaded
+    for (auto& c : found) {
+        const bool back_ = c.first < 0;                          // background colours are stored as -1 - index
+        const int key = back_ ? -1 - c.first : c.first, old = key % 100000;
+        const auto to = old < (int)before.size() ? at.find(before[old].id) : at.end();
+        if (to != at.end()) { const int moved_ = key - old + to->second; colours[back_ ? -1 - moved_ : moved_] = c.second; }
+    }
+    found.swap(colours);
+    queue.clear(); playing = -1; sel = pos = wCur = 0; selX = cam = 0; wOld = -1;
     if (games.empty() || games[0].id != shownId) { bgFor = -1; moved = GetTickCount64(); }
     if (!games.empty()) accentTo = accentFor(0);
 }
+static bool filtering() { return !query.empty() || showOnly || platAt; }
 static void typeKey(wchar_t c) {
-    if (c == L'<' || c == 8) { if (!query.empty()) query.pop_back(); } else if (c >= 32) query += c;
+    caret = std::min(caret, query.size());
+    if (c == 8) { if (!caret) return; query.erase(--caret, 1); } else if (c >= 32 && query.size() < 80) query.insert(caret++, 1, c); else return;
     rebuild(); InvalidateRect(win, 0, FALSE);
 }
-// QWERTY across the whole width. Positions are in tenths of the row; codes 8, 1 and 2 are backspace, clear and done.
-struct Key { wchar_t c; int row; float x, w; };
-static const float KB_H = 370;
-static float keyWant = .5f;                 // remembers the column while moving up and down
+// The Steam keyboard's layout in this launcher's colours. Widths are in key units; every row adds up to 14.2.
+enum { KEY, K_BACK, K_CLEAR, K_CAPS, K_ENTER, K_SHIFT, K_FILTER, K_SPACE, K_LEFT, K_RIGHT, K_PASTE, K_HIDE };
+struct Key { int code; wchar_t lo, hi; int row; float x, w; };
+static const float KB_H = 346;
+static float keyWant = 2.2f;                // remembers the column while moving up and down
+static bool kbCaps, kbShift;
 static const std::vector<Key>& keys() {
     static std::vector<Key> k;
-    if (k.empty()) {
-        const wchar_t* rows[] = {L"1234567890", L"qwertyuiop", L"asdfghjkl", L"zxcvbnm"};
-        for (int r = 0; r < 4; r++) for (int i = 0; rows[r][i]; i++) k.push_back({rows[r][i], r, i + (r >= 2 ? .5f : 0), 1});
-        k.push_back({8, 3, 7.5f, 2});
-        k.push_back({L' ', 4, .5f, 6}); k.push_back({1, 4, 6.5f, 1.5f}); k.push_back({2, 4, 8, 1.5f});
-    }
+    if (!k.empty()) return k;
+    float x = 0; int row = 0;
+    auto add = [&](int code, float w, wchar_t lo = 0, wchar_t hi = 0) { k.push_back({code, lo, hi, row, x, w}); x += w; };
+    auto run = [&](const wchar_t* lo, const wchar_t* hi) { for (int i = 0; lo[i]; i++) add(KEY, 1, lo[i], hi ? hi[i] : 0); };
+    auto next = [&] { row++; x = 0; };
+    add(KEY, .5f, L'`', L'~'); run(L"1234567890-=", L"!@#$%^&*()_+"); add(K_BACK, 1.7f); next();
+    add(K_CLEAR, 1.2f); run(L"qwertyuiop", nullptr); run(L"[]\\", L"{}|"); next();
+    add(K_CAPS, 1.35f); run(L"asdfghjkl", nullptr); run(L";'", L":\""); add(K_ENTER, 1.85f); next();
+    add(K_SHIFT, 2); run(L"zxcvbnm", nullptr); run(L",./", L"<>?"); add(K_SHIFT, 2.2f); next();
+    add(K_FILTER, 1.2f); add(K_SPACE, 8.2f); add(K_LEFT, 1.2f); add(K_RIGHT, 1.2f); add(K_PASTE, 1.2f); add(K_HIDE, 1.2f);
     return k;
 }
 static D2D1_RECT_F keyRect(float W, const Key& k, float top) {
-    const float unit = (W - 80 + 10) / 10, x = 40 + k.x * unit, y = top + 14 + k.row * 70;
-    return D2D1::RectF(x, y, x + k.w * unit - 10, y + 62);
+    const float unit = (W - 36) / 14.2f, x = 20 + k.x * unit, y = top + 10 + k.row * 66;
+    return D2D1::RectF(x, y, x + k.w * unit - 4, y + 62);
+}
+static void moveCaret(int d) {
+    caret = std::min(caret, query.size());
+    if (d < 0 ? caret > 0 : caret < query.size()) caret += d;
+    redraw();
+}
+static void back();
+static void go(State s);
+static void pressKey(int i) {
+    const Key& k = keys()[i];
+    switch (k.code) {
+    case KEY: {
+        const bool letter = iswalpha(k.lo) != 0;
+        typeKey(letter ? (kbCaps != kbShift ? (wchar_t)towupper(k.lo) : k.lo) : kbShift && k.hi ? k.hi : k.lo);
+        kbShift = false; break;
+    }
+    case K_BACK: typeKey(8); break;
+    case K_CLEAR: query.clear(); caret = 0; rebuild(); break;
+    case K_CAPS: kbCaps = !kbCaps; break;
+    case K_SHIFT: kbShift = !kbShift; break;
+    case K_SPACE: typeKey(L' '); break;
+    case K_LEFT: moveCaret(-1); break;
+    case K_RIGHT: moveCaret(1); break;
+    case K_PASTE:
+        if (OpenClipboard(win)) {
+            wstring clip;
+            if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) if (const wchar_t* p = (const wchar_t*)GlobalLock(h)) {
+                for (; *p && *p != L'\r' && *p != L'\n' && clip.size() < 80; p++) clip += *p;
+                GlobalUnlock(h);
+            }
+            CloseClipboard();
+            for (wchar_t c : clip) typeKey(c);
+        }
+        break;
+    case K_FILTER: go(FILTER); return;
+    default: back(); return;                          // Enter and Hide keep the search and close the keyboard
+    }
+    InvalidateRect(win, 0, FALSE);
 }
 // Slides up from behind the hint bar.
 static void drawKeyboard(float W, ID2D1SolidColorBrush* b) {
@@ -1309,24 +1383,53 @@ static void drawKeyboard(float W, ID2D1SolidColorBrush* b) {
     if (cardAero) aeroFill(W, panel, cardTone, cardGrad != 0, false);
     b->SetColor(D2D1::ColorF(boxColour(detColour), detAlpha / 100.f)); rt->FillRoundedRectangle(panel, b);
     b->SetColor(D2D1::ColorF(1, 1, 1, .22f)); rt->DrawRoundedRectangle(panel, b, 1);
-    const float kr = std::min((float)btnRound, 31.f);
+    const float kr = std::min((float)btnRound, 6.f);
     for (int i = 0; i < (int)keys().size(); i++) {
         const Key& k = keys()[i];
         const D2D1_RECT_F r = keyRect(W, k, top);
-        const bool on = state == SEARCH && i == item;
+        const bool on = state == SEARCH && i == item, held = (k.code == K_SHIFT && kbShift) || (k.code == K_CAPS && kbCaps);
+        const bool mod = k.code != KEY && k.code != K_SPACE;
         if (on) { ringAround(b, r, kr, btnGap, bThick, bGlow, bSel, 1); b->SetColor(D2D1::ColorF(accent)); }
+        else if (held) b->SetColor(D2D1::ColorF(accent, .55f));
+        else if (k.code == K_SPACE) b->SetColor(D2D1::ColorF(0xffffff, .88f));
+        else if (mod) b->SetColor(D2D1::ColorF(0, .7f));                  // function keys are the dark ones
         else b->SetColor(D2D1::ColorF(boxColour(smColor), smAlpha / 100.f));
         rt->FillRoundedRectangle({r, kr, kr}, b);
-        if (smLine && !on) { b->SetColor(D2D1::ColorF(1, 1, 1, .2f)); rt->DrawRoundedRectangle({r, kr, kr}, b, 1); }
-        const wstring label = k.c == 8 ? L"\u232B" : k.c == L' ' ? L"Space" : k.c == 1 ? L"Clear" : k.c == 2 ? L"Done" : wstring(1, k.c);
-        const float size = label.size() > 1 ? 22.f : 30.f, w = centred(label, 0, size, 0, 0, 0, 1, true);
-        centred(label, 0, size, on ? inkOn(accent) : 0xffffff, (r.left + r.right - w) / 2, (r.top + r.bottom) / 2, 1);
+        const UINT32 ink = on ? inkOn(accent) : k.code == K_SPACE ? 0x14161c : 0xffffff;
+        const float mx = (r.left + r.right) / 2, my = (r.top + r.bottom) / 2;
+        auto mid = [&](const wstring& t, float size, UINT32 c, float cy, const wchar_t* family = nullptr) {
+            const float w = centred(t, family, size, 0, 0, 0, 1, true);
+            centred(t, family, size, c, mx - w / 2, cy, 1);
+        };
+        if (k.code == KEY) {
+            if (k.hi) {                                              // both symbols, the active one bright
+                mid(wstring(1, k.hi), kbShift ? 26.f : 19.f, kbShift ? ink : on ? ink : 0x8b9098, r.top + 18);
+                mid(wstring(1, k.lo), kbShift ? 19.f : 26.f, !kbShift ? ink : on ? ink : 0x8b9098, r.top + 43);
+            } else mid(wstring(1, kbCaps != kbShift ? (wchar_t)towupper(k.lo) : k.lo), 28, ink, my);
+            continue;
+        }
+        if (k.code == K_LEFT || k.code == K_RIGHT) {
+            drawButton(rt, dw, k.code == K_LEFT ? Btn::LB : Btn::RB, r.left + 8, my);
+            mid(k.code == K_LEFT ? L"\u25C0" : L"\u25B6", 20, ink, my, L"Segoe UI Symbol");
+            continue;
+        }
+        const wchar_t* label = k.code == K_BACK ? L"Backspace" : k.code == K_CLEAR ? L"Clear" : k.code == K_CAPS ? L"Caps" : k.code == K_ENTER ? L"Enter"
+                             : k.code == K_SHIFT ? L"Shift" : k.code == K_FILTER ? L"Filter" : k.code == K_PASTE ? L"Paste" : k.code == K_HIDE ? L"Hide" : L"";
+        const float w = *label ? centred(label, 0, 20, 0, 0, 0, 1, true) : 0;
+        const bool rightShift = k.code == K_SHIFT && k.x > 5;
+        const Btn pad_ = k.code == K_BACK ? Btn::X : k.code == K_CAPS ? Btn::L3 : k.code == K_ENTER ? Btn::RT : k.code == K_SHIFT ? Btn::LT : Btn::Y;
+        const bool glyph = k.code == K_BACK || k.code == K_CAPS || k.code == K_ENTER || k.code == K_SHIFT || k.code == K_SPACE;
+        if (!glyph) { mid(label, 20, ink, my); continue; }
+        // Steam's placement: the button icon on one side of the key, the name on the other.
+        const bool iconRight = k.code == K_CAPS || (k.code == K_SHIFT && !rightShift);
+        drawButton(rt, dw, pad_, iconRight ? r.right - 50 : r.left + 10, my);
+        if (*label) centred(label, 0, 20, ink, iconRight ? r.left + 12 : r.right - w - 14, my + 10, 1);
     }
     rt->PopAxisAlignedClip();
 }
 static void drawFinder(float W, ID2D1SolidColorBrush* b) {
     if (state == SEARCH) {
-        hintsRight(W, {{Btn::Y, L"Space", -1}, {Btn::X, L"Delete", -1}, {Btn::A, L"Type", -1}, {Btn::B, L"Done", -1}});
+        hintsRight(W, {{Btn::A, L"Type", -1}, {Btn::B, L"Done", -1}});
         return;
     }
     auto box = [&](D2D1_RECT_F r, UINT32 c, float a) { b->SetColor(D2D1::ColorF(c, a)); rt->FillRectangle(r, b); };
@@ -1371,7 +1474,7 @@ static void finderNav(int dx, int dy) {
     }
     InvalidateRect(win, 0, FALSE);
 }
-static void finderClear() { query.clear(); sortBy = showOnly = platAt = 0; rebuild(); InvalidateRect(win, 0, FALSE); }
+static void finderClear() { query.clear(); caret = 0; sortBy = showOnly = platAt = 0; rebuild(); InvalidateRect(win, 0, FALSE); }
 static void go(State s);
 static void onTop(bool top);
 static HWND gameWnd;
@@ -1470,8 +1573,8 @@ static void menuAct(int act) {
     if (act == 0) { if (state == INGAME || IsWindow(gameWnd)) { ShowWindow(gameWnd, IsIconic(gameWnd) ? SW_RESTORE : SW_SHOW); backToGame(); } }
     else if (act == 1) go(SETTINGS);
     else if (act == 2) { pickGames = 0; go(UPDATE); }
-    else if (act == 3) { go(BROWSE); addDialog(); }
-    else if (act == 4) { go(BROWSE); scanFolder(); loadEmus(); sortLibrary(); }
+    else if (act == 3) { go(BROWSE); if (filtering()) finderClear(); addDialog(); }
+    else if (act == 4) { go(BROWSE); if (filtering()) finderClear(); scanFolder(); loadEmus(); sortLibrary(); }
     else if (act == 5) { if (state == INGAME) { ShowWindow(gameWnd, SW_MINIMIZE); state = PLAYING; onTop(false); } else go(BROWSE); ShowWindow(win, SW_MINIMIZE); }
     else if (act == 6) DestroyWindow(win);
     else if (act == 10) go(EMU);
@@ -1764,6 +1867,8 @@ static void paint(RECT dirty) {
             const float searchTo = state == SEARCH ? 1.f : 0.f;
             if (std::abs(searchTo - searchT) > .004f) { searchT += (searchTo - searchT) * .28f; uiAnim = true; } else searchT = searchTo;
             titleT *= noResult ? 0.f : 1 - searchT;                  // titles make room for the keyboard
+            const float barTo = state == SEARCH || filtering() ? 1.f : 0.f;
+            if (std::abs(barTo - barT) > .004f) { barT += (barTo - barT) * .28f; uiAnim = true; } else barT = barTo;
             drawShade(W, botK, detLeft ? 1.f : 1 - e);
             if (botK < 1) {           // keeps the bar area evenly dark while the gradient under it leaves
                 const float s_ = shade / 100.f, want = s_ * (1 - e) + .95f * s_ * e * barAlpha / 100.f;
@@ -1857,11 +1962,11 @@ static void paint(RECT dirty) {
             const float m = glide(trans, 8, 10);
             const float gone = zone < 0 ? e : m;       // the cover selector shares the covers' clock
             if (gone < 1 && searchT == 0 && !noResult) {   // leaves here as the other fades in
-                D2D1_RECT_F q = zone < 0 ? D2D1::RectF(r.left + off.x, r.top + off.y, r.right + off.x, r.bottom + off.y) : zone ? square(zone - 1) : play_;
+                D2D1_RECT_F q = zone < 0 ? D2D1::RectF(r.left + off.x, r.top + off.y, r.right + off.x, r.bottom + off.y) : zone ? barShift(square(zone - 1), zone - 1) : play_;
                 if (zone < 0) ringAround(b, q, rad, selGap, thick, glow, selColor, how == 3 ? 1 - e : 1);
                 else ringAround(b, q, std::min((float)btnRound, (q.bottom - q.top) / 2), btnGap, bThick, bGlow, bSel, 1 - m);
             }
-            if (m > 0 && searchT == 0 && !(state == DETAILS && detFocus)) ringAround(b, btnRect(state == DETAILS ? item : 0, by0), state == DETAILS && item ? std::min((float)btnRound, smSize / 2.f) : pr, btnGap, bThick, bGlow, bSel, m);
+            if (m > 0 && searchT == 0 && !(state == DETAILS && detFocus)) ringAround(b, barShift(btnRect(state == DETAILS ? item : 0, by0), state == DETAILS ? item - 1 : -1), state == DETAILS && item ? std::min((float)btnRound, smSize / 2.f) : pr, btnGap, bThick, bGlow, bSel, m);
             float ly = rowTop(W) - 42 - genreHeight() - (showTime ? 100 * (1 - glide(trans, 8, 10)) : 0); fam = 1;
             const D2D1_MATRIX_3X2_F o3 = nudge_(rt, statDX, statDY);
             const float fold = (1 - glide(trans, 8, 10)) * (noResult ? 0.f : 1 - searchT);
@@ -1956,6 +2061,7 @@ static void paint(RECT dirty) {
                         if (hintMask[2]) hs.push_back({Btn::A, L"Details", -1});
             if (hintMask[3]) { hs.push_back({Btn::LT, L"", -1}); hs.push_back({Btn::RT, L"Jump", -1}); }
             if (hintMask[4]) hs.push_back({Btn::Menu, L"Options", -1});
+            if (state == BROWSE && filtering()) hs.insert(hs.begin(), {Btn::B, L"Clear search", -1});
             if (state == DETAILS) {
                 hs = {{Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}};
                 const auto h = hltbCache.find(g.id);
@@ -2237,7 +2343,7 @@ static void paint(RECT dirty) {
 }
 static void onTop(bool top) { SetWindowPos(win, top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
 static void finderClear();
-static void go(State s) { if (s == state && (s == MENU || s == INGAME)) return; if (s == MENU) libMenu = libMenu && (state == UPDATE || state == EMU); full = false; descScroll = 0; detFocus = 0; removeAsk = false; exePick = -1; state = s; page = 0; item = 0; onTop(s == LAUNCHING || (s != PLAYING && GetForegroundWindow() == win)); if (s == SEARCH) { item = 10; keyWant = .5f; } if (noResult && s != SEARCH && s != FILTER) finderClear(); redraw(); }
+static void go(State s) { if (s == state && (s == MENU || s == INGAME)) return; if (s == MENU) libMenu = libMenu && (state == UPDATE || state == EMU); full = false; descScroll = 0; detFocus = 0; removeAsk = false; exePick = -1; state = s; page = 0; item = 0; onTop(s == LAUNCHING || (s != PLAYING && GetForegroundWindow() == win)); if (s == SEARCH) { item = 15; keyWant = 1.7f; kbShift = false; caret = query.size(); } if (noResult && s != SEARCH && s != FILTER) finderClear(); redraw(); }
 static void move(int d) {
     if (games.empty()) return;
     if (state == MENU || state == INGAME || state == OPTIONS) { int c = state == OPTIONS ? (removeAsk ? 2 : 5) : (int)menuItems().size() + 2; item = (item + (d > 0 ? 1 : c - 1)) % c; redraw(); return; }
@@ -2594,6 +2700,7 @@ static void resetAnimations() {
 }
 static void setTab(int d) { if (editCurve >= 0) { point = !point; redraw(); return; } if (editing) return;
     if (state == TASKS) { taskPage(d); return; }
+    if (state == SEARCH) { moveCaret(d); return; }
     if (state == SWITCH) { switchNav(d, 0); return; }
     if (state == SETTINGS) { stab = (stab + d + 5) % 5; item = 0; aSel = 0; inRight = 0; slideSel = false; redraw(); return; }
     if (state != EDIT || editing || popup >= 0) return; tab = (tab + d + 4) % 4; item = 0; grab = false; if (tab == 3) readHsv(); redraw(); }
@@ -2716,8 +2823,7 @@ static void confirm() {
         put(sel, L"genres", v); redraw(); return;
     }
     if (state == SEARCH) {
-        const wchar_t c = keys()[item].c;
-        if (c == 2) back(); else if (c == 1) { query.clear(); rebuild(); InvalidateRect(win, 0, FALSE); } else typeKey(c);
+        pressKey(item);
         return;
     }
     if (state == FILTER) { if (item == 3) finderClear(); else finderNav(1, 0); return; }
@@ -2797,7 +2903,7 @@ static void confirm() {
     }
     
 }
-static void back() { if (state == MENU && libMenu) menuAct(14); else if (state == SWITCH) toOverlay(11); else if (state == TASKS) { if (!killPids.empty()) { killPids.clear(); redraw(); } else toOverlay(12); } else if (state == EMU) go(MENU); else if (picking) { picking = false; redraw(); } else if (state == INGAME) dismissOverlay(); else if ((state == SEARCH || state == FILTER) && (noResult || games.empty())) { finderClear(); go(BROWSE); } else if (slideSel) { slideSel = false; redraw(); } else if (state == SETTINGS && inRight && editCurve < 0 && !editing) { inRight = 0; redraw(); } else if (state == UPDATE) { if (pickGames) { pickGames = 0; item = 7; redraw(); } else go(MENU); } else if (editCurve >= 0) { editCurve = -1; redraw(); } else if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); }
+static void back() { if (state == MENU && libMenu) menuAct(14); else if (state == SWITCH) toOverlay(11); else if (state == TASKS) { if (!killPids.empty()) { killPids.clear(); redraw(); } else toOverlay(12); } else if (state == EMU) go(MENU); else if (picking) { picking = false; redraw(); } else if (state == INGAME) dismissOverlay(); else if ((state == SEARCH || state == FILTER) && (noResult || games.empty())) { finderClear(); go(BROWSE); } else if (slideSel) { slideSel = false; redraw(); } else if (state == SETTINGS && inRight && editCurve < 0 && !editing) { inRight = 0; redraw(); } else if (state == UPDATE) { if (pickGames) { pickGames = 0; item = 7; redraw(); } else go(MENU); } else if (editCurve >= 0) { editCurve = -1; redraw(); } else if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); else if (filtering()) { finderClear(); redraw(); } }
 // The launching screen stays until another window fills the screen.
 static void watchLaunch() {
     ULONGLONG now = GetTickCount64();
@@ -2842,7 +2948,7 @@ static void poll() {
         for (int sh = 16; sh >= 0; sh -= 8) { int a_ = accent >> sh & 255, b_ = accentTo >> sh & 255, d = (b_ - a_) / 5; if (!d && b_ != a_) d = b_ > a_ ? 1 : -1; out |= (UINT32)(a_ + d) << sh; }
         accent = out; uiAnim = true;
     }
-    { static ULONGLONG drift; if (bgZoom && (state == BROWSE || state == DETAILS) && !IsIconic(win) && GetForegroundWindow() == win && GetTickCount64() - drift > 40) { drift = GetTickCount64(); redraw(); } }
+    { static ULONGLONG drift; if (bgZoom && (state == BROWSE || state == DETAILS || state == SEARCH || state == FILTER) && !IsIconic(win) && GetForegroundWindow() == win && GetTickCount64() - drift > 40) { drift = GetTickCount64(); redraw(); } }
     { static ULONGLONG raise; if (inOverlay() && GetTickCount64() - raise > 400) { raise = GetTickCount64(); onTop(true); } }
     if (needScroll && (state == MENU || state == INGAME)) InvalidateRect(win, &scrollRect, FALSE);
     if (playerAnim) {
@@ -2993,6 +3099,11 @@ static void poll() {
     static bool lt, rt_;
     bool l2 = s.Gamepad.bLeftTrigger > 100, r2 = s.Gamepad.bRightTrigger > 100;
     if (state == BROWSE) { if (l2 && !lt) move(-7); if (r2 && !rt_) move(7); }
+    if (state == SEARCH) {                               // left trigger shifts, right trigger is Enter
+        if (l2 && !lt) { kbShift = !kbShift; redraw(); }
+        if (r2 && !rt_) back();
+        if (down & XINPUT_GAMEPAD_LEFT_THUMB) { kbCaps = !kbCaps; redraw(); }
+    }
     lt = l2; rt_ = r2;
     static ULONGLONG heldAt; static bool fired;
     if (state == SETTINGS && (b & XINPUT_GAMEPAD_START) && editCurve < 0 && !editing) {
