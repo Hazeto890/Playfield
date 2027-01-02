@@ -20,6 +20,41 @@ static void toOverlay(int act) {
     selectAct(act);
 }
 
+// ---------------- app icons ----------------
+struct Pix { int w = 0, h = 0; std::vector<BYTE> px; };
+static std::map<HWND, Pix> appIcons;
+static const Pix& iconFor(HWND w) {
+    auto have = appIcons.find(w);
+    if (have != appIcons.end()) return have->second;
+    if (appIcons.size() > 40) appIcons.clear();
+    Pix& p = appIcons[w];
+    DWORD pid = 0; GetWindowThreadProcessId(w, &pid);
+    HICON ic = 0; bool own = false;
+    if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {      // the program's large icon
+        wchar_t path[MAX_PATH] = L""; DWORD n = MAX_PATH;
+        if (QueryFullProcessImageNameW(h, 0, path, &n) && SHDefExtractIconW(path, 0, 0, &ic, 0, 128) == S_OK && ic) own = true;
+        CloseHandle(h);
+    }
+    if (!ic) { DWORD_PTR got = 0; if (SendMessageTimeoutW(w, WM_GETICON, ICON_BIG, 0, SMTO_ABORTIFHUNG, 50, &got)) ic = (HICON)got; }
+    if (!ic) ic = (HICON)GetClassLongPtrW(w, GCLP_HICON);
+    IWICBitmap* bm = 0; IWICFormatConverter* c = 0; UINT iw = 0, ih = 0;
+    if (ic && wic && SUCCEEDED(wic->CreateBitmapFromHICON(ic, &bm)) && SUCCEEDED(wic->CreateFormatConverter(&c)) &&
+        SUCCEEDED(c->Initialize(bm, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, 0, 0, WICBitmapPaletteTypeCustom)) &&
+        SUCCEEDED(c->GetSize(&iw, &ih)) && iw && ih && iw <= 512 && ih <= 512) {
+        p.w = (int)iw; p.h = (int)ih; p.px.resize((size_t)iw * ih * 4);
+        if (FAILED(c->CopyPixels(0, iw * 4, (UINT)p.px.size(), p.px.data()))) p = Pix();
+    }
+    drop(c); drop(bm); if (own) DestroyIcon(ic);
+    return p;
+}
+static void drawIcon(HWND w, float cx, float cy, float size) {
+    const Pix& p = iconFor(w); ID2D1Bitmap* bm = 0;
+    if (!p.px.empty() && SUCCEEDED(rt->CreateBitmap(D2D1::SizeU(p.w, p.h), p.px.data(), p.w * 4,
+            D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), &bm)))
+        rt->DrawBitmap(bm, D2D1::RectF(cx - size / 2, cy - size / 2, cx + size / 2, cy + size / 2));
+    drop(bm);
+}
+
 // ---------------- window switcher ----------------
 struct Win { HWND w; wstring title; HTHUMBNAIL thumb; };
 static std::vector<Win> wins;
@@ -104,14 +139,15 @@ static void listWindows() {
     winSel = std::max(0, std::min(winSel, (int)wins.size() - 1));
     redraw();
 }
+static float rowAt = -1;                          // scroll position, eased
 static void openSwitcher() {
     snapOthers(); clearWins(); go(SWITCH); listWindows();
-    winSel = wins.size() > 1 && wins[0].w == gameWnd ? 1 : 0;      // like Alt+Tab: start on the previous window
+    rowAt = -1; winSel = wins.size() > 1 && wins[0].w == gameWnd ? 1 : 0;      // like Alt+Tab: start on the previous window
 }
 static void switchNav(int dx, int dy) {
     const int n = (int)wins.size(); if (!n) return;
-    if (dx) winSel = (winSel + dx + n) % n;
-    if (dy && winSel + dy * 4 >= 0 && winSel / 4 + dy <= (n - 1) / 4) winSel = std::min(n - 1, winSel + dy * 4);
+    if (!dx) return;                              // one row, like the covers
+    winSel = (winSel + dx + n) % n;
     redraw();
 }
 static void switchPick() {
@@ -131,64 +167,75 @@ static void switchClose() {
     if (w == gameWnd) thaw();                    // a paused game cannot answer the request
     PostMessageW(w, WM_CLOSE, 0, 0);
 }
-static D2D1_RECT_F cardRect(float W, int i) {
-    const int n = (int)wins.size(), row = winSel / 4, first = std::max(0, std::min(row - 1, (n - 1) / 4 - 2)), shown = std::min(4, n);
-    const float gap = 28, cw = std::min(420.f, (W - 60 - 3 * gap) / 4), ch = 280, x = (W - shown * cw - (shown - 1) * gap) / 2 + (i % 4) * (cw + gap);
-    const int rows = std::min(3, (n + 3) / 4);
-    const float y = 560 - (rows * ch + (rows - 1) * gap) / 2 + (i / 4 - first) * (ch + gap);
-    return {x, y, x + cw, y + ch};
-}
+// A single row of window pictures, laid out like the cover list: the picture only, with the name and
+// state under the selected one.
+static std::vector<D2D1_RECT_F> winRects;         // where each picture was drawn, for the mouse
 static void drawSwitcher(float W, float k, ID2D1SolidColorBrush* b) {
+    const int n = (int)wins.size();
+    winRects.assign(n, D2D1::RectF(0, 0, 0, 0));
     text(L"Switch window", 42, true, accent, {60, 40, 900, 110});
-    if (wins.empty()) text(L"No open windows.", 24, false, 0xf5f5f5, {60, 140, 900, 190});
-    const int first = std::max(0, std::min(winSel / 4 - 1, ((int)wins.size() - 1) / 4 - 2));
-    for (int i = 0; i < (int)wins.size(); i++) {
+    if (!n) { text(L"No open windows.", 24, false, 0xf5f5f5, {60, 140, 900, 190}); }
+    const float h = swSize * 9 / 16.f, gap = std::max((float)spacing, selGap * 2.f + 16);
+    std::vector<float> wide(n), left(n);
+    float total = 0;
+    for (int i = 0; i < n; i++) {                 // each picture keeps its window's shape
+        RECT r{}; WINDOWPLACEMENT p{sizeof p};
+        if (IsIconic(wins[i].w) && GetWindowPlacement(wins[i].w, &p)) r = p.rcNormalPosition; else GetWindowRect(wins[i].w, &r);
+        const float aspect = r.bottom > r.top ? (r.right - r.left) / (float)(r.bottom - r.top) : 1.78f;
+        wide[i] = h * std::max(.6f, std::min(2.2f, aspect));
+        left[i] = total; total += wide[i] + (i + 1 < n ? gap : 0);
+    }
+    float to = total / 2;
+    if (n && total > W - 120) to = std::max(W / 2 - 60, std::min(total - W / 2 + 60, left[winSel] + wide[winSel] / 2));
+    if (rowAt < 0) rowAt = to;
+    if (std::abs(to - rowAt) > .5f) { rowAt += (to - rowAt) * .25f; uiAnim = true; } else rowAt = to;
+    const float y = 520 - h / 2;
+    for (int i = 0; i < n; i++) {
         Win& w = wins[i];
-        if (i / 4 < first || i / 4 > first + 2) { dropThumb(w); continue; }
-        const D2D1_RECT_F r = cardRect(W, i);
-        const bool on = i == winSel;
-        fill(b, r, 14, on ? pickColour(menuSel) : 0x141416, on ? 1.f : .82f);
-        clipped(w.title, 18, on, on ? inkOn(pickColour(menuSel)) : 0xf5f5f5, {r.left + 16, r.top + 12, r.right - 16, r.top + 48});
-        const D2D1_RECT_F area = {r.left + 10, r.top + 50, r.right - 10, r.bottom - 10};
-        fill(b, area, 8, 0x000000, .55f);
-        // Windows draws the live preview itself. A minimized window uses the still taken while it was
-        // visible, else whatever Windows still holds; its label sits outside the picture.
+        const float x = W / 2 - rowAt + left[i];
+        const D2D1_RECT_F r = winRects[i] = {x, y, x + wide[i], y + h};
+        if (r.right < 0 || r.left > W) { dropThumb(w); continue; }
         const bool min_ = IsIconic(w.w) != 0;
-        D2D1_RECT_F box_ = area;
-        if (min_) {
-            box_.bottom -= 30;
-            text(L"Minimized", 18, true, 0xcccccc, {(area.left + area.right) / 2 - 48, box_.bottom + 3, area.right, area.bottom});
-        }
-        auto fit = [&](float zw, float zh) {
-            const float aw = box_.right - box_.left, ah = box_.bottom - box_.top, sc = std::min(aw / zw, ah / zh);
-            const float x = box_.left + (aw - zw * sc) / 2, y = box_.top + (ah - zh * sc) / 2;
-            return D2D1::RectF(x, y, x + zw * sc, y + zh * sc);
-        };
-        if (min_) {
+        if (i == winSel) ringAround(b, r, std::min((float)corner, selGap * 2.f + 4), std::max(2, selGap), thick, glow, selColor, 1);
+        bool drawn = false;
+        if (min_) {                               // the still taken while the window was visible
             std::lock_guard<std::mutex> hold(snapLock);
             const auto sn = snaps.find(w.w);
             ID2D1Bitmap* bm = nullptr;
             if (sn != snaps.end() && SUCCEEDED(rt->CreateBitmap(D2D1::SizeU(sn->second.w, sn->second.h), sn->second.px.data(), sn->second.w * 4,
                     D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)), &bm))) {
-                dropThumb(w);
-                rt->DrawBitmap(bm, fit((float)sn->second.w, (float)sn->second.h));
-                drop(bm);
-                continue;
+                dropThumb(w); rt->DrawBitmap(bm, r); drop(bm); drawn = true;
             }
         }
-        if (!w.thumb && DwmRegisterThumbnail(win, w.w, &w.thumb) != S_OK) w.thumb = 0;
-        SIZE z{};
-        if (w.thumb && DwmQueryThumbnailSourceSize(w.thumb, &z) == S_OK && z.cx > 0 && z.cy > (min_ ? 100 : 0)) {
-            const D2D1_RECT_F t = fit((float)z.cx, (float)z.cy);
-            DWM_THUMBNAIL_PROPERTIES p{};
-            p.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY;
-            p.rcDestination = {(LONG)(t.left * k), (LONG)(t.top * k), (LONG)(t.right * k), (LONG)(t.bottom * k)};
-            p.fVisible = TRUE; p.opacity = 255;
-            DwmUpdateThumbnailProperties(w.thumb, &p);
-        } else {
-            dropThumb(w);
-            if (!min_) text(L"No preview", 20, false, 0xaaaaaa, {(area.left + area.right) / 2 - 55, area.top + 92, area.right, area.bottom});
+        if (!drawn) {                             // Windows draws the live preview itself
+            if (!w.thumb && DwmRegisterThumbnail(win, w.w, &w.thumb) != S_OK) w.thumb = 0;
+            SIZE z{};
+            if (w.thumb && DwmQueryThumbnailSourceSize(w.thumb, &z) == S_OK && z.cx > 0 && z.cy > (min_ ? 100 : 0)) {
+                const float sc = std::min(wide[i] / z.cx, h / z.cy), tw = z.cx * sc, th = z.cy * sc;
+                const float tx = x + (wide[i] - tw) / 2, ty = y + (h - th) / 2;
+                DWM_THUMBNAIL_PROPERTIES p{};
+                p.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY;
+                p.rcDestination = {(LONG)(tx * k), (LONG)(ty * k), (LONG)((tx + tw) * k), (LONG)((ty + th) * k)};
+                p.fVisible = TRUE; p.opacity = 255;
+                DwmUpdateThumbnailProperties(w.thumb, &p);
+            } else {                              // no picture to show: the app's icon
+                dropThumb(w);
+                fill(b, r, 8, 0x14161c, .9f);
+                drawIcon(w.w, x + wide[i] / 2, y + h / 2, std::min(96.f, h * .5f));
+            }
         }
+        if (i != winSel) continue;
+        const float under = y + h + std::max(2, selGap) + thick + 14 + titleMY, span = std::max(wide[i], 640.f);
+        const float mx = std::max(span / 2 + 10, std::min(W - span / 2 - 10, x + wide[i] / 2));
+        auto line = [&](const wstring& s, float size, UINT32 c, float at) {          // one line, centred, cut if long
+            const float tw = centred(s, 0, size, c, 0, 0, 0, true);
+            rt->PushAxisAlignedClip({mx - span / 2, at, mx + span / 2, at + size * 2.2f}, D2D1_ANTIALIAS_MODE_ALIASED);
+            centred(s, 0, size, c, tw > span ? mx - span / 2 : mx - tw / 2, at + size, 1);
+            rt->PopAxisAlignedClip();
+        };
+        fam = 1; line(w.title, 22, 0xf5f5f5, under);
+        fam = 6; line(min_ ? L"Minimized" : w.w == gameWnd ? L"Current game" : L"Running", 16, 0xbbbbbb, under + 40 + titleGap);
+        fam = 0;
     }
     hintsRight(W, {{Btn::X, L"Close window", -1}, {Btn::A, L"Switch", -1}, {Btn::B, L"Back", -1}});
 }

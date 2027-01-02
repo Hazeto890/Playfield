@@ -3,6 +3,7 @@
 // The D-pad moves between them by where they are on screen, so a new layout needs no navigation code.
 static std::vector<D2D1_RECT_F> menuBox;      // set while drawing; an empty box cannot be selected
 static bool volUpright;                        // the volume slider stands vertically
+struct Fam { int was; Fam(int f) : was(fam) { fam = f; } ~Fam() { fam = was; } };   // a text style for one block
 static bool shown_(const D2D1_RECT_F& r) { return r.right > r.left; }
 static float say(const wstring& s, float size, UINT32 c, float x, float cy, const wchar_t* family = nullptr) {
     centred(s, family, size, c, x, cy, 1); return centred(s, family, size, c, 0, 0, 1, true);
@@ -90,7 +91,7 @@ static void drawThemedMenu(float W, ID2D1SolidColorBrush* b) {
             menuBox[i] = {x - 46, y - 46, x + 46, y + 46};
             b->SetColor(D2D1::ColorF(0xffffff, on ? 1.f : .13f)); rt->FillEllipse({{x, y}, rr, rr}, b);
             icon(items[i].act, on ? 32.f : 26.f, on ? 0x101014 : 0xf5f5f5, x, y);
-            if (on) sayMid(items[i].label, 22, 0xffffff, x, y - 72);
+            if (on) Fam(11), sayMid(items[i].label, 22, 0xffffff, x, y - 72);
         }
         if (lib) sayMid(title, 30, 0xffffff, W / 2, 500);
         const float lift = off * 200;
@@ -110,7 +111,7 @@ static void drawThemedMenu(float W, ID2D1SolidColorBrush* b) {
             fill(b, r, 4, on ? 0x333333 : 0x1c1c1c, 1);
             if (on) { fill(b, {r.left, r.top, r.left + 8, r.bottom}, 0, sel_, 1); outline(b, r, 4, 0xffffff, 3); }
             icon(items[i].act, 24, on ? 0xffffff : 0xc0c0c0, r.left + 48, y + 33);
-            say(items[i].label, 23, on ? 0xffffff : 0xd0d0d0, r.left + 90, y + 33);
+            Fam(11), say(items[i].label, 23, on ? 0xffffff : 0xd0d0d0, r.left + 90, y + 33);
         }
         media({x + 30, 668, x + 590, 904}, 4, 0x1c1c1c, 1);
         vol({x + 30, 924, x + 590, 988}, 4, 0x1c1c1c, 1, sel_);
@@ -126,7 +127,7 @@ static void drawThemedMenu(float W, ID2D1SolidColorBrush* b) {
             if (on) fade2(r, {r.left, y}, {r.right, y}, 0x4a5566, 1, 0x4a5566, .15f);
             if (on) fill(b, {x, y, x + 5, y + 60}, 0, sel_, 1);
             wstring up = items[i].label; CharUpperW(&up[0]);
-            say(up, 24, on ? 0xffffff : 0x8f98a0, x + 44, y + 30);
+            Fam(11), say(up, 24, on ? 0xffffff : 0x8f98a0, x + 44, y + 30);
         }
         const float rx = W - 620 + off * 700;
         media({rx, 690, rx + 580, 920}, 4, 0x23262e, .97f);
@@ -144,7 +145,7 @@ static void drawThemedMenu(float W, ID2D1SolidColorBrush* b) {
             fill(b, big, 0, hues[(items[i].act + 7) % 8], 1);
             if (on) outline(b, big, 0, 0xffffff, 5);
             icon(items[i].act, 52, 0xffffff, x + 125, y + 78);
-            say(items[i].label, 19, 0xffffff, x + 14, y + 154);
+            Fam(11), say(items[i].label, 19, 0xffffff, x + 14, y + 154);
         }
         const float sx = x0 + ((n + 2) / 3) * 260.f + 30, sw = std::min(520.f, W - 40 - sx + off * 320);
         media({sx, 220, sx + sw, 590}, 0, 0x2b5797, 1);
@@ -159,6 +160,7 @@ static void drawThemedMenu(float W, ID2D1SolidColorBrush* b) {
             fill(b, r, 38, on ? 0xffffff : 0x22242c, on ? .96f : .82f);
             if (on) outline(b, {x - 4, y - 4, x + 154, y + 154}, 42, sel_, 4);
             icon(items[i].act, 40, on ? 0x14161c : 0xffffff, x + 75, y + 60);
+            Fam buttonFont(11);
             wstring label = items[i].label;                 // two short lines when the name is long
             const size_t gap = label.find(L' ');
             if (gap != wstring::npos && centred(label, 0, 16, 0, 0, 0, 1, true) > 136) {
@@ -182,7 +184,7 @@ static void drawThemedMenu(float W, ID2D1SolidColorBrush* b) {
             const bool on = i == item;
             fill(b, r, on ? 28.f : 47.f, on ? sel_ : 0x33353d, 1);
             icon(items[i].act, 28, on ? inkOn(sel_) : 0xe3e2e6, x + 52, y + 47);
-            say(items[i].label, 22, on ? inkOn(sel_) : 0xe3e2e6, x + 96, y + 47);
+            Fam(11), say(items[i].label, 22, on ? inkOn(sel_) : 0xe3e2e6, x + 96, y + 47);
         }
         const float my = 232 + rows * 108 + up;
         media({x0 + 30, my, x0 + 870, my + 220}, 28, 0x2a2c33, 1);

@@ -159,9 +159,9 @@ static const wchar_t* boxNames[] = {L"Dark", L"Black", L"White", L"Accent", L"Gr
 static int contentX = 80, lineSpace = 4, lineCaps = 1;
 static int ultraLight, pauseGame, overlayPlayer;
 static int menuTheme, genreBelow;
-static int custBg, custTop = 60, custBottom = 85, custCard = 60, lsAdd, lsDelay = 3, shotW, shotH;
+static int custBg, custTop = 60, custBottom = 85, custCard = 60, custSize = 100, custAero, custTone, custAeroLeft, shotW, shotH;
+static int swSize = 480;
 static const wchar_t* custBgNames[] = {L"Blur", L"Gradient"};
-static const wchar_t* lsNames[] = {L"Not added", L"Added"};
 static const wchar_t* themeNames[] = {L"Classic", L"PS5", L"Xbox", L"Steam", L"Windows 8", L"iOS", L"Android", L"Custom"};
 static const wchar_t* genreNames[] = {L"Above times", L"Below times"};
 static bool mediaLight;
@@ -425,7 +425,7 @@ static void useFont(const wstring& path) {
     }
 }
 struct Style { wstring font; int size = 100, shadow = 0, alpha = 70, weight = 0, stretch = 5, slant = 0; };
-static Style styles[11];
+static Style styles[13];
 static int fam, tElem, tFontAt, tSize = 100, tShadow, tAlpha = 70;
 static std::map<wstring, std::pair<wstring, IDWriteFontCollection*>> fontCache;
 static void famFont(int f, const wchar_t*& name, IDWriteFontCollection*& set) {
@@ -570,7 +570,7 @@ struct Opt { const wchar_t* label; const wchar_t* key; int* v; int lo, hi, step,
 static int aSel, inRight;
 static bool slideSel;
 static wstring typed;
-static const wchar_t* elemNames[] = {L"Menus and other", L"Game title and info", L"Line under logo", L"Play button", L"Clock and weather", L"Button hints", L"Details under title", L"Settings tabs", L"Headers", L"Stat label", L"Stat value"};
+static const wchar_t* elemNames[] = {L"Menus and other", L"Game title and info", L"Line under logo", L"Play button", L"Clock and weather", L"Button hints", L"Details under title", L"Settings tabs", L"Headers", L"Stat label", L"Stat value", L"Overlay menu buttons", L"Overlay menu text"};
 static const wchar_t* presetLabel[] = {L"Smooth", L"Linear", L"Ease in-out", L"Ease in", L"Overshoot"};
 static Opt opts[] = {
     {L"Games folder (A to choose)",0,0,0,0,0,0,0}, {L"Set every game to Plan to Play (A)",L"yplan",0,0,0,0,0,0}, {L"Font (fonts folder)",L"font",0,0,0,0,0,0},
@@ -578,7 +578,7 @@ static Opt opts[] = {
     {L"Menu title side position",L"menux",&menuX,-40,200,4,0,0}, {L"Menu title height",L"menuy",&menuY,-40,100,4,0,0},
     {L"Settings text size",L"settext",&setText,16,34,1,0,0}, {L"Settings row height",L"setrow",&setRow,36,80,2,0,0},
     {L"Settings row gap",L"setgap",&setGap,0,20,1,0,0}, {L"Settings selector colour",L"setsel",&setSel,0,4,1,0,pickNames}, {L"Main menu selector colour",L"menusel",&menuSel,0,4,1,0,pickNames},
-    {L"Menu theme",L"menutheme",&menuTheme,0,7,1,0,themeNames}, {L"Custom: background",L"custombg",&custBg,0,1,1,0,custBgNames}, {L"Gradient top opacity %",L"customtop",&custTop,0,100,5,0,0}, {L"Gradient bottom opacity %",L"custombot",&custBottom,0,100,5,0,0}, {L"Custom card opacity %",L"customcard",&custCard,0,100,5,0,0}, {L"Lossless Scaling card",L"lsadd",&lsAdd,0,1,1,0,lsNames}, {L"Scale countdown (s)",L"lsdelay",&lsDelay,0,10,1,0,0}, {L"Ultra light overlay",L"ultralight",&ultraLight,0,1,1,0,onNames}, {L"Pause game while overlay is open",L"pausegame",&pauseGame,0,1,1,0,onNames}, {L"Overlay player",L"overlayplayer",&overlayPlayer,0,2,1,0,playerNames}, {L"GPU to monitor",L"gpu",&gpuChoice,0,0,1,0,gpuNames},
+    {L"Menu theme",L"menutheme",&menuTheme,0,7,1,0,themeNames}, {L"Custom: background",L"custombg",&custBg,0,1,1,0,custBgNames}, {L"Gradient top opacity %",L"customtop",&custTop,0,100,5,0,0}, {L"Gradient bottom opacity %",L"custombot",&custBottom,0,100,5,0,0}, {L"Custom card opacity %",L"customcard",&custCard,0,100,5,0,0}, {L"Custom button size %",L"custsize",&custSize,60,180,5,0,0}, {L"Custom button aero",L"custaero",&custAero,0,1,1,0,onNames}, {L"Custom aero brightness",L"custtone",&custTone,-80,80,5,0,0}, {L"Custom aero follows left gradient",L"custaeroleft",&custAeroLeft,0,1,1,0,onNames}, {L"Task switcher window size",L"swsize",&swSize,240,900,20,0,0}, {L"Ultra light overlay",L"ultralight",&ultraLight,0,1,1,0,onNames}, {L"Pause game while overlay is open",L"pausegame",&pauseGame,0,1,1,0,onNames}, {L"Overlay player",L"overlayplayer",&overlayPlayer,0,2,1,0,playerNames}, {L"GPU to monitor",L"gpu",&gpuChoice,0,0,1,0,gpuNames},
     {L"GPU rendering (beta)",L"gpurender",&gpuRender,0,1,1,0,onNames},   // BETA-GPU
     {L"Show year",L"clockyear",&clockYear,0,1,1,0,onNames}, {L"Time right of the date",L"clockright",&clockRight,0,1,1,0,onNames}, {L"Clock side position",L"clockx",&clockX,-300,40,4,0,0}, {L"Clock height",L"clocky",&clockY,-30,120,4,0,0}, {L"Clock spacing",L"clockpad",&clockPad,4,80,2,0,0}, {L"Clock separators",L"clocksep",&clockSep,0,2,1,0,sepNames},
     {L"Player aero",L"playeraero",&playerAero,0,1,1,0,onNames}, {L"Player side position",L"cardx",&playerX,-500,300,10,0,0}, {L"Player height",L"cardy",&playerY,-100,100,5,0,0}, {L"Player size %",L"playersize",&playerSize,60,115,5,0,0},
@@ -666,7 +666,7 @@ static Opt opts[] = {
     {L"Background resolution",L"res3",&resP[3],0,2,1,8,resNames},
     {L"Logo resolution",L"res4",&resP[4],0,2,1,8,resNames},
     {L"Icon resolution",L"res5",&resP[5],0,2,1,8,resNames},
-    {L"Text element",L"telem",&tElem,0,10,1,9,elemNames}, {L"Font variant",L"tvar",0,0,0,0,9,0}, {L"Font",L"tfont",0,0,0,0,9,0}, {L"Size %",L"tsize",&tSize,60,160,5,9,0}, {L"Shadow distance",L"tshadow",&tShadow,0,8,1,9,0}, {L"Shadow strength %",L"talpha",&tAlpha,0,100,5,9,0},
+    {L"Text element",L"telem",&tElem,0,12,1,9,elemNames}, {L"Font variant",L"tvar",0,0,0,0,9,0}, {L"Font",L"tfont",0,0,0,0,9,0}, {L"Size %",L"tsize",&tSize,60,160,5,9,0}, {L"Shadow distance",L"tshadow",&tShadow,0,8,1,9,0}, {L"Shadow strength %",L"talpha",&tAlpha,0,100,5,9,0},
     {L"Play button aero outline",L"playaero",&playAero,0,1,1,10,onNames}, {L"Bottom gradient on details",L"detgrad",&detGrad,0,1,1,10,onNames}, {L"Left gradient on details",L"detleft",&detLeft,0,1,1,10,onNames}, {L"Aero detail cards",L"cardaero",&cardAero,0,1,1,10,onNames},
     {L"Card blur brightness",L"cardtone",&cardTone,-80,80,5,10,0}, {L"Cards follow gradients",L"cardgrad",&cardGrad,0,1,1,10,onNames}};
 static int optStart() { int i = 0; while (opts[i].tab < stab) i++; return i; }
@@ -675,10 +675,10 @@ struct Group { int tab; const wchar_t *name, *keys; };   // "#Text" is a section
 static const Group groups[] = {
     {0, L"Library", L"#Games @folder yplan hidemouse #Online keys sgdb:key igdb:id igdb:secret"},
     {0, L"Menu and overlay", L"menutheme"},
-    {0, L"Custom menu theme", L"custombg customtop custombot customcard lsadd lsdelay"},
+    {0, L"Custom menu theme", L"custombg customtop custombot customcard custsize custaero custtone custaeroleft"},
     {0, L"Beta", L"gpurender"},   // BETA-GPU
     {0, L"Clock", L"clockyear clockright clockx clocky clockpad clocksep"},
-    {0, L"In-game overlay", L"ultralight pausegame overlayplayer gpu osdkey"},
+    {0, L"In-game overlay", L"ultralight pausegame overlayplayer swsize gpu osdkey"},
     {1, L"Layout", L"#Covers columns spacing corner tallratio #Wide cover horizontal wideratio hideleft #List leftlock loop loopmin marginl marginr marginb"},
     {1, L"Fonts", L"#Main font #Per text style telem tfont tvar tsize tshadow talpha"},
     {1, L"Selection", L"#Ring selcolor thickness selgap #Glow glow glowdir glowdist"},
@@ -837,8 +837,9 @@ static void playSurface(ID2D1SolidColorBrush* b, D2D1_RECT_F play_, float pr) {
             }
 }
 // The small buttons beside Play.
-static void smallSurface(float W, ID2D1SolidColorBrush* b, D2D1_RECT_F q, float sr) {
-                if (btnAero) aeroFill(W, {q, sr, sr}, aeroTone, aeroLeft != 0, false);
+static void smallSurface(float W, ID2D1SolidColorBrush* b, D2D1_RECT_F q, float sr, int aero = -1, int tone = 0, int left = 0) {
+    if (aero < 0) { aero = btnAero; tone = aeroTone; left = aeroLeft; }
+                if (aero) aeroFill(W, {q, sr, sr}, tone, left != 0, false);
                 b->SetColor(D2D1::ColorF(boxColour(smColor), smAlpha / 100.f)); rt->FillRoundedRectangle({q, sr, sr}, b);
                 if (smLine) { b->SetColor(D2D1::ColorF(0xffffff, .28f)); rt->DrawRoundedRectangle({q, sr, sr}, b, 1); }
 }
@@ -1123,7 +1124,7 @@ static void panelBg(float W, D2D1_RECT_F r) {
 }
 static const wchar_t* describe(const wchar_t* key) {
     static const std::map<wstring, const wchar_t*> d = {
-        {L"setbg", L"Background of Settings and the Classic menu."}, {L"menutheme", L"Look of the main menu and the in-game overlay."}, {L"lsadd", L"Choose LosslessScaling.exe to show its card in the Custom menu."}, {L"lsdelay", L"Wait before returning to the game and pressing Scale. Lossless Scaling adds its own delay."}, {L"settext", L"Size of the text on this screen."}, {L"setrow", L"Height of each setting row."},
+        {L"setbg", L"Background of Settings and the Classic menu."}, {L"menutheme", L"Look of the main menu and the in-game overlay."}, {L"settext", L"Size of the text on this screen."}, {L"setrow", L"Height of each setting row."},
         {L"setgap", L"Space between setting rows."}, {L"setsel", L"Colour of the highlighted setting."}, {L"menusel", L"Colour of the highlighted main menu item."},
         {L"ctlcolor", L"Fill colour of toggles and sliders."}, {L"font", L"Main font, from the fonts folder."}, {L"hidemouse", L"Hides the pointer while you use a controller."},
         {L"columns", L"How many covers fit across the screen."}, {L"spacing", L"Space between covers."}, {L"corner", L"Rounding of cover corners."},
@@ -1785,7 +1786,6 @@ static void drawShot(float W) {
     if (shotBmp) rt->DrawBitmap(shotBmp, D2D1::RectF(0, 0, W, 1080));
 }
 static wstring ini();
-#include "lossless.h"
 #include "menuthemes.h"
 static void paint(RECT dirty) {
     RECT rc; GetClientRect(win, &rc);
@@ -2099,11 +2099,10 @@ static void paint(RECT dirty) {
         if (state == INGAME) drawShot(W);
         else if (menuTheme == 7 && custBg == 1 && bg) { D2D1_RECT_F src, dst; coverRects(bg, W, src, dst); rt->DrawBitmap(bg, dst, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src); }
         else drawBlur(W, {0, 0, W, 1080});
-        mediaLight = false; needScroll = false; fam = 0;
+        mediaLight = false; needScroll = false; fam = 12;
         drawThemedMenu(W, b);
-        if (menuTheme == 7 && lsAdd && item == (int)menuItems().size() + 3)
-            hintsRight(W, {{Btn::X, L"Countdown", -1}, {Btn::A, L"Scale", -1}, {Btn::B, lsPending ? L"Cancel" : L"Back", -1}});
-        else hintsRight(W, {{Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}});
+        fam = 0;
+        hintsRight(W, {{Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}});
     } else if (state == MENU || state == INGAME) {
         const float px = -(1 - page) * 520;
         if (state == INGAME) {
@@ -2111,7 +2110,7 @@ static void paint(RECT dirty) {
         } else drawBlur(W, {0, 0, W, 1080});
         box({0, 0, W, 1080}, 0, .35f);
         panelBg(W, {px, 0, px + 520, 1080});
-        fam = 8; text(state == MENU && libMenu ? L"LIBRARY" : L"MENU", 42, true, accent, {px + 48 + menuX, 60.f + menuY, px + 700 + menuX, 150.f + menuY}); fam = 0;
+        fam = 12; text(state == MENU && libMenu ? L"LIBRARY" : L"MENU", 42, true, accent, {px + 48 + menuX, 60.f + menuY, px + 700 + menuX, 150.f + menuY}); fam = 12;
         const auto items = menuItems(); const int nm = (int)items.size();
         for (int i = 0; i < nm; i++) {
             float y = 220 + i * 76.f;
@@ -2124,8 +2123,8 @@ static void paint(RECT dirty) {
                 drop(gr); drop(st);
             }
             UINT32 ink = i == item ? inkOn(pickColour(menuSel)) : 0xf5f5f5;
-            text(items[i].mark, 22, false, ink, {px + 52, y + 13, px + 100, y + 60});
-            text(items[i].label, 22, false, ink, {px + 112, y + 14, px + 488, y + 62});
+            fam = 11; text(items[i].mark, 22, false, ink, {px + 52, y + 13, px + 100, y + 60});
+            text(items[i].label, 22, false, ink, {px + 112, y + 14, px + 488, y + 62}); fam = 12;
         }
         const UINT32 sc = pickColour(menuSel);
         const float mx = 520 + (W - 520) / 2;
@@ -2207,6 +2206,7 @@ static void paint(RECT dirty) {
         }
         hintsRight(W, {{Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}});
     }
+    if (state == MENU || state == INGAME) fam = 0;
     if (state == SWITCH || state == TASKS) {
         if (fromMenu) drawBlur(W, {0, 0, W, 1080}); else drawShot(W);
         box({0, 0, W, 1080}, 0, .55f);
@@ -2427,16 +2427,6 @@ static void adjust(int d) {
         return;
     }
     *o.v = std::max(o.lo, std::min(o.hi, *o.v + d * o.step));
-    if (o.v == &lsAdd) {                          // adding asks for the program, removing forgets it
-        wstring path;
-        if (lsAdd) {
-            const wchar_t* v_ = L"";
-            wchar_t had[MAX_PATH] = L""; GetPrivateProfileStringW(L"lossless", L"path", v_, had, MAX_PATH, ini().c_str());
-            path = *had ? wstring(had) : pickFile(L"Choose LosslessScaling.exe", L"Programs\0*.exe\0", L"");
-            if (path.empty()) lsAdd = 0;
-        }
-        WritePrivateProfileStringW(L"lossless", L"path", path.empty() ? nullptr : path.c_str(), ini().c_str());
-    }
     if (o.v == &tElem || o.v == &tSize || o.v == &tShadow || o.v == &tAlpha) { textChanged(o.v == &tElem); redraw(); return; }
     WritePrivateProfileStringW(L"ui", o.key, std::to_wstring(*o.v).c_str(), ini().c_str());
     freeArt();                                   // art is decoded at its drawn size
@@ -2685,12 +2675,12 @@ static void cycleTextFont(int d) {
     styles[tElem].font = at ? fontList[at] : L""; cacheFont(styles[tElem].font); saveStyle(tElem);
 }
 static void loadStyles() {
-    for (int i = 0; i < 11; i++) {
+    for (int i = 0; i < 13; i++) {
         wchar_t v[300]; GetPrivateProfileStringW(L"text", std::to_wstring(i).c_str(), L"100,0,70,", v, 300, ini().c_str());
         Style& t = styles[i]; wchar_t name[260] = L"";
         swscanf(v, L"%d,%d,%d,%259[^\n]", &t.size, &t.shadow, &t.alpha, name); t.font = name; cacheFont(t.font);
     }
-    for (int i = 0; i < 11; i++) {
+    for (int i = 0; i < 13; i++) {
         wchar_t v[64]; GetPrivateProfileStringW(L"variant", std::to_wstring(i).c_str(), L"0,5,0", v, 64, ini().c_str());
         swscanf(v, L"%d,%d,%d", &styles[i].weight, &styles[i].stretch, &styles[i].slant);
     }
@@ -2731,7 +2721,7 @@ static void resetTab() {
         const Opt& o = opts[r.opt];
         if (o.v) { *o.v = defaults[r.opt]; WritePrivateProfileStringW(L"ui", o.key, std::to_wstring(*o.v).c_str(), ini().c_str()); }
     }
-    if (stab == 1) { for (int i = 0; i < 11; i++) { styles[i] = Style(); saveStyle(i); } textChanged(true); }
+    if (stab == 1) { for (int i = 0; i < 13; i++) { styles[i] = Style(); saveStyle(i); } textChanged(true); }
     if (stab == 3) resetAnimations();
     freeArt(); redraw();
 }
@@ -2860,7 +2850,7 @@ static void confirm() {
     if ((state == MENU || state == INGAME) && menuTheme == 7) {
         const int n = (int)menuItems().size();
         if (item == n + 2) { nextOutput(); redraw(); return; }
-        if (item == n + 3) { lsPress(); return; }
+        if (item == n + 3) { menuAct(0); return; }      // the running app's card resumes it
     }
     if (state == SWITCH) { switchPick(); return; }
     if (state == TASKS) { endTask(); return; }
@@ -2954,7 +2944,7 @@ static void confirm() {
     }
     
 }
-static void back() { if (lsPending) { lsPending = false; redraw(); } else if (state == MENU && libMenu) menuAct(14); else if (state == SWITCH) toOverlay(11); else if (state == TASKS) { if (!killPids.empty()) { killPids.clear(); redraw(); } else toOverlay(12); } else if (state == EMU) go(MENU); else if (picking) { picking = false; redraw(); } else if (state == INGAME) dismissOverlay(); else if ((state == SEARCH || state == FILTER) && (noResult || games.empty())) { finderClear(); go(BROWSE); } else if (slideSel) { slideSel = false; redraw(); } else if (state == SETTINGS && inRight && editCurve < 0 && !editing) { inRight = 0; redraw(); } else if (state == UPDATE) { if (pickGames) { pickGames = 0; item = 7; redraw(); } else go(MENU); } else if (editCurve >= 0) { editCurve = -1; redraw(); } else if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); else if (filtering()) { finderClear(); redraw(); } }
+static void back() { if (state == MENU && libMenu) menuAct(14); else if (state == SWITCH) toOverlay(11); else if (state == TASKS) { if (!killPids.empty()) { killPids.clear(); redraw(); } else toOverlay(12); } else if (state == EMU) go(MENU); else if (picking) { picking = false; redraw(); } else if (state == INGAME) dismissOverlay(); else if ((state == SEARCH || state == FILTER) && (noResult || games.empty())) { finderClear(); go(BROWSE); } else if (slideSel) { slideSel = false; redraw(); } else if (state == SETTINGS && inRight && editCurve < 0 && !editing) { inRight = 0; redraw(); } else if (state == UPDATE) { if (pickGames) { pickGames = 0; item = 7; redraw(); } else go(MENU); } else if (editCurve >= 0) { editCurve = -1; redraw(); } else if (full) { full = false; redraw(); } else if (exePick >= 0) { exePick = -1; redraw(); } else if (popup >= 0) { popup = -1; redraw(); } else if (editing) { editing = false; redraw(); } else if (grab) { grab = false; redraw(); } else if (state == SCRAPE) { ++scrapeGen; go(EDIT); } else if (state == EDIT) go(OPTIONS); else if (state == SETTINGS) go(MENU); else if (state != BROWSE) go(BROWSE); else if (filtering()) { finderClear(); redraw(); } }
 // The launching screen stays until another window fills the screen.
 static void watchLaunch() {
     ULONGLONG now = GetTickCount64();
@@ -2982,7 +2972,8 @@ typedef DWORD(WINAPI* PadFn)(DWORD, XINPUT_STATE*);
 static PadFn getPad = XInputGetState;
 static ULONGLONG now_() { return GetTickCount64(); }
 static void poll() {
-    lsTick();
+    static ULONGLONG listed;                              // audio outputs for the Custom menu's sound card
+    if (menuTheme == 7 && (state == MENU || state == INGAME) && !IsIconic(win) && GetTickCount64() - listed > 3000) { listed = GetTickCount64(); listOutputs(); redraw(); }
     if (hltbOn && !games.empty() && !IsIconic(win) && ((state == DETAILS && trans >= 1) || (state == BROWSE && showTime && GetTickCount64() - moved > 600))) hltbWant(sel);   // waits for scrolling to stop
     if (state != SWITCH && !wins.empty()) clearWins();
     if (state != TASKS && (task.processes || taskFresh)) closeTasks();
@@ -3175,9 +3166,6 @@ static void poll() {
     if ((down & XINPUT_GAMEPAD_X) && state == EMU) removeEmu(item);
     if ((down & XINPUT_GAMEPAD_X) && state == SWITCH) switchClose();
     if ((down & XINPUT_GAMEPAD_X) && state == TASKS) askEnd();
-    if ((down & XINPUT_GAMEPAD_X) && menuTheme == 7 && lsAdd && (state == MENU || state == INGAME) && item == (int)menuItems().size() + 3 && !lsPending) {
-        lsDelay = (lsDelay + 1) % 11; WritePrivateProfileStringW(L"ui", L"lsdelay", std::to_wstring(lsDelay).c_str(), ini().c_str()); redraw();
-    }
     if ((down & XINPUT_GAMEPAD_Y) && state == TASKS) cycleSort();
     if ((down & XINPUT_GAMEPAD_Y) && state == DETAILS && detFocus == 2) hltbNext();
     if ((down & XINPUT_GAMEPAD_X) && state == FILTER) finderClear();
@@ -3257,9 +3245,8 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN:
         if (state == SWITCH) {
             RECT rc; GetClientRect(w, &rc); float k = rc.bottom / 1080.f, x = (short)LOWORD(lp) / k, y = (short)HIWORD(lp) / k;
-            const int first = std::max(0, std::min(winSel / 4 - 1, ((int)wins.size() - 1) / 4 - 2));
-            for (int i = first * 4; i < (int)wins.size() && i < first * 4 + 12; i++) {
-                const D2D1_RECT_F r = cardRect(rc.right / k, i);
+            for (int i = 0; i < (int)winRects.size() && i < (int)wins.size(); i++) {
+                const D2D1_RECT_F r = winRects[i];
                 if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) { winSel = i; switchPick(); break; }
             }
             return 0;

@@ -13,36 +13,43 @@ static void drawCustomMenu(float W, ID2D1SolidColorBrush* b, const std::vector<M
         fade2({0, 0, W, 460}, {0, 0}, {0, 460}, 0, custTop / 100.f * in, 0, 0);
         fade2({0, 520, W, 1080}, {0, 520}, {0, 1080}, 0, 0, 0, custBottom / 100.f * in);
     } else fade2({0, 300, W, 1080}, {0, 300}, {0, 1080}, 0, 0, 0, .85f * in);
-    // Bottom row: the first entry is a Play button, the rest are the small buttons beside it.
-    const float big = std::max((float)btnW, 240.f), sm = (float)smSize, gap = 16;
-    const float total = big + (n - 1) * (sm + gap), tall = std::max((float)btnH, sm);
-    const float rowY = 1080 - barH - tall - 26 + off * 200;
+    // Bottom row: small buttons like those beside Play; the selected one opens out into a Play button.
+    static float open_[20];
+    const float k = custSize / 100.f, sm = smSize * k, gap = 16 * k, fs = 24 * k;
+    std::vector<float> extra(n);
+    float total = 0;
+    for (int i = 0; i < n && i < 20; i++) {
+        const float to = i == item ? 1.f : 0.f;
+        if (std::abs(to - open_[i]) > .01f) { open_[i] += (to - open_[i]) * .3f; uiAnim = true; } else open_[i] = to;
+        Fam f(11);
+        extra[i] = open_[i] * (centred(items[i].label, 0, fs, 0, 0, 0, 1, true) + 34 * k);
+        total += sm + extra[i] + (i ? gap : 0);
+    }
+    const float rowY = 1080 - barH - sm - 26 + off * 200;
     float x = (W - total) / 2;
     for (int i = 0; i < n; i++) {
-        const float w = i ? sm : big, h = i ? sm : (float)btnH;
-        const D2D1_RECT_F r = menuBox[i] = {x, rowY + (tall - h) / 2, x + w, rowY + (tall + h) / 2};
-        const float pr = std::min((float)btnRound, h / 2), cy = (r.top + r.bottom) / 2;
+        const D2D1_RECT_F r = menuBox[i] = {x, rowY, x + sm + extra[i], rowY + sm};
+        const float pr = std::min((float)btnRound * k, sm / 2), cy = rowY + sm / 2;
         const bool on = i == item;
-        if (on) ringAround(b, r, pr, btnGap, bThick, bGlow, bSel, 1);
-        if (i == 0) {
-            playSurface(b, r, pr);
-            const int lum = ((accent >> 16 & 255) * 3 + (accent >> 8 & 255) * 6 + (accent & 255)) / 10;
-            const UINT32 ink = lum > 150 ? 0x141414 : 0xffffff;
-            const float tw = centred(items[i].label, 0, 26, 0, 0, 0, 1, true), left = (r.left + r.right - tw - 40) / 2;
-            icon(items[i].act, 26, ink, left + 13, cy);
-            say(items[i].label, 26, ink, left + 40, cy);
-        } else {
-            smallSurface(W, b, r, pr);
-            icon(items[i].act, 30 * sm / 72.f * iconSize / 100.f, 0xffffff, (r.left + r.right) / 2, cy);
+        const int lum = ((accent >> 16 & 255) * 3 + (accent >> 8 & 255) * 6 + (accent & 255)) / 10;
+        const UINT32 ink = on ? (lum > 150 ? 0x141414 : 0xffffff) : 0xffffff;
+        if (on) { ringAround(b, r, pr, btnGap, bThick, bGlow, bSel, 1); playSurface(b, r, pr); }
+        else smallSurface(W, b, r, pr, custAero, custTone, custAeroLeft);
+        icon(items[i].act, 30 * sm / 72.f * iconSize / 100.f, ink, x + sm / 2, cy);
+        if (extra[i] > 4) {                     // the name slides out beside the icon
+            Fam f(11);
+            rt->PushAxisAlignedClip({x + sm - 8, r.top, r.right - 6, r.bottom}, D2D1_ANTIALIAS_MODE_ALIASED);
+            say(items[i].label, fs, ink, x + sm - 4, cy);
+            rt->PopAxisAlignedClip();
         }
-        if (on && i) sayMid(items[i].label, 22, 0xffffff, (r.left + r.right) / 2, rowY - 30);
-        x += w + gap;
+        x += sm + extra[i] + gap;
     }
     if (state == MENU && libMenu) sayMid(L"Library", 30, 0xffffff, W / 2, rowY - 380);
-    // Cards above the row: media, sound, Lossless Scaling.
-    const float bottom = rowY - 62, top = bottom - 260;
-    const float mw = player ? 540.f : 0, vw = 420, lw = lsAdd ? 360.f : 0;
-    x = (W - (mw + (player ? 20 : 0) + vw + (lsAdd ? 20 + lw : 0))) / 2;
+    // Cards above the row: media, sound, and the app running underneath.
+    const float bottom = rowY - 40, top = bottom - 260;
+    const bool app = IsWindow(gameWnd);
+    const float mw = player ? 540.f : 0, vw = 420, aw = app ? 360.f : 0;
+    x = (W - (mw + (player ? 20 : 0) + vw + (app ? 20 + aw : 0))) / 2;
     if (player) {
         const D2D1_RECT_F r = menuBox[n] = {x, top, x + mw, bottom};
         cardSurface(W, b, r);
@@ -65,23 +72,23 @@ static void drawCustomMenu(float W, ID2D1SolidColorBrush* b, const std::vector<M
         if (outputs.size() > 1) sayMid(L"\xE72A", 18, ink, dev.right - 24, (dev.top + dev.bottom) / 2, L"Segoe MDL2 Assets");
         x += vw + 20;
     }
-    if (lsAdd) {
-        const D2D1_RECT_F r = menuBox[n + 3] = {x, top, x + lw, bottom};
+    if (app) {
+        const D2D1_RECT_F r = menuBox[n + 3] = {x, top, x + aw, bottom};
         cardSurface(W, b, r);
-        const bool on = item == n + 3, game = state == INGAME && IsWindow(gameWnd);
-        if (on) outline(b, r, rad, pickColour(menuSel), 4);
-        say(L"LOSSLESS SCALING", 14, lighten(accent), r.left + 24, r.top + 30);
-        const UINT32 dot = lsScaling ? 0x3ddc84 : lsRunning ? 0x4aa8ff : 0x8a8f98;
-        b->SetColor(D2D1::ColorF(dot)); rt->FillEllipse({{r.left + 32, r.top + 68}, 7, 7}, b);
-        say(lsScaling ? L"Scaling" : lsRunning ? L"Ready" : L"Not running", 22, 0xffffff, r.left + 50, r.top + 68);
-        within(!lsNote.empty() ? lsNote : !game ? wstring(L"Open the overlay over a game") : wstring(L"Countdown ") + std::to_wstring(lsDelay) + L" s",
-               16, 0xb8bcc4, {r.left + 24, r.top + 92, r.right - 20, r.top + 122});
-        const D2D1_RECT_F go_ = {r.left + 24, r.top + 150, r.right - 24, r.top + 220};
-        const float pr = std::min((float)btnRound, 35.f);
-        if (game) playSurface(b, go_, pr); else fill(b, go_, pr, 0xffffff, .1f);
-        const int lum = ((accent >> 16 & 255) * 3 + (accent >> 8 & 255) * 6 + (accent & 255)) / 10;
-        const ULONGLONG now = GetTickCount64();
-        const wstring cap = lsPending ? L"Scaling in " + std::to_wstring(lsEnd > now ? (lsEnd - now + 999) / 1000 : 0) : wstring(L"Scale");
-        sayMid(cap, 28, !game ? 0x8a8f98 : lum > 150 ? 0x141414 : 0xffffff, (go_.left + go_.right) / 2, (go_.top + go_.bottom) / 2);
+        if (item == n + 3) outline(b, r, rad, pickColour(menuSel), 4);
+        say(L"NOW RUNNING", 14, lighten(accent), r.left + 24, r.top + 30);
+        const float mid = (r.left + r.right) / 2;
+        drawIcon(gameWnd, mid, r.top + 100, 92);
+        DWORD pid = 0; GetWindowThreadProcessId(gameWnd, &pid);
+        const bool ours = running && GetProcessId(running) == pid;          // started from this library
+        wchar_t title[256] = L""; GetWindowTextW(gameWnd, title, 256);
+        const wstring name = ours && playing >= 0 && playing < (int)games.size() ? games[playing].f[0] : wstring(*title ? title : L"Application");
+        const float nw = centred(name, 0, 22, 0, 0, 0, 1, true), room = aw - 40;
+        rt->PushAxisAlignedClip({r.left + 20, r.top + 158, r.right - 20, r.top + 196}, D2D1_ANTIALIAS_MODE_ALIASED);
+        say(name, 22, 0xffffff, nw > room ? r.left + 20 : mid - nw / 2, r.top + 176);
+        rt->PopAxisAlignedClip();
+        wstring status = frozen ? L"Paused" : IsIconic(gameWnd) ? L"Minimized" : L"Running";
+        if (ours && launched) status += L"  \u00B7  " + std::to_wstring((GetTickCount64() - launched) / 60000) + L" min";
+        sayMid(status, 17, 0xb8bcc4, mid, r.top + 214);
     }
 }
