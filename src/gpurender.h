@@ -3,8 +3,11 @@
 static int gpuRender;                          // setting, off by default
 static ID2D1Factory* gpuFactory;               // its own factory, so releasing it frees the GPU device
 static bool onGpu, gpuFailed;
+static bool appRunning;                        // what was launched is an application, so no limit applies
 static bool wantGpu() {
-    return gpuRender && !gpuFailed && !running && !inOverlay() && state != LAUNCHING && state != PLAYING && !IsIconic(win);
+    if (!gpuRender || gpuFailed || IsIconic(win)) return false;
+    if (appRunning && (running || state == LAUNCHING || state == PLAYING)) return true;
+    return !running && !inOverlay() && state != LAUNCHING && state != PLAYING;
 }
 static void gpuRelease() {                     // call after the render target has been dropped
     if (gpuFactory) { gpuFactory->Release(); gpuFactory = nullptr; }
