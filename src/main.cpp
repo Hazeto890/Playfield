@@ -158,6 +158,9 @@ static int smSize = 75, smGap = 14, playGap = 18, iconSize = 100, smColor, smAlp
 static const wchar_t* boxNames[] = {L"Dark", L"Black", L"White", L"Accent", L"Grey", L"Dark grey", L"Darker grey", L"Darkest grey"};
 static int contentX = 80, lineSpace = 4, lineCaps = 1;
 static int ultraLight, pauseGame, overlayPlayer;
+static int menuTheme, genreBelow;
+static const wchar_t* themeNames[] = {L"Classic", L"PS5", L"Xbox", L"Steam", L"Windows 8", L"iOS", L"Android"};
+static const wchar_t* genreNames[] = {L"Above times", L"Below times"};
 static bool mediaLight;
 static const wchar_t* playerNames[] = {L"Full", L"Light", L"Off"};
 static int clockYear = 1, clockRight, statAero = 1;
@@ -572,7 +575,7 @@ static Opt opts[] = {
     {L"Menu title side position",L"menux",&menuX,-40,200,4,0,0}, {L"Menu title height",L"menuy",&menuY,-40,100,4,0,0},
     {L"Settings text size",L"settext",&setText,16,34,1,0,0}, {L"Settings row height",L"setrow",&setRow,36,80,2,0,0},
     {L"Settings row gap",L"setgap",&setGap,0,20,1,0,0}, {L"Settings selector colour",L"setsel",&setSel,0,4,1,0,pickNames}, {L"Main menu selector colour",L"menusel",&menuSel,0,4,1,0,pickNames},
-    {L"Ultra light overlay",L"ultralight",&ultraLight,0,1,1,0,onNames}, {L"Pause game while overlay is open",L"pausegame",&pauseGame,0,1,1,0,onNames}, {L"Overlay player",L"overlayplayer",&overlayPlayer,0,2,1,0,playerNames}, {L"GPU to monitor",L"gpu",&gpuChoice,0,0,1,0,gpuNames},
+    {L"Menu theme",L"menutheme",&menuTheme,0,6,1,0,themeNames}, {L"Ultra light overlay",L"ultralight",&ultraLight,0,1,1,0,onNames}, {L"Pause game while overlay is open",L"pausegame",&pauseGame,0,1,1,0,onNames}, {L"Overlay player",L"overlayplayer",&overlayPlayer,0,2,1,0,playerNames}, {L"GPU to monitor",L"gpu",&gpuChoice,0,0,1,0,gpuNames},
     {L"GPU rendering (beta)",L"gpurender",&gpuRender,0,1,1,0,onNames},   // BETA-GPU
     {L"Show year",L"clockyear",&clockYear,0,1,1,0,onNames}, {L"Time right of the date",L"clockright",&clockRight,0,1,1,0,onNames}, {L"Clock side position",L"clockx",&clockX,-300,40,4,0,0}, {L"Clock height",L"clocky",&clockY,-30,120,4,0,0}, {L"Clock spacing",L"clockpad",&clockPad,4,80,2,0,0}, {L"Clock separators",L"clocksep",&clockSep,0,2,1,0,sepNames},
     {L"Player aero",L"playeraero",&playerAero,0,1,1,0,onNames}, {L"Player side position",L"cardx",&playerX,-500,300,10,0,0}, {L"Player height",L"cardy",&playerY,-100,100,5,0,0}, {L"Player size %",L"playersize",&playerSize,60,115,5,0,0},
@@ -609,7 +612,7 @@ static Opt opts[] = {
     {L"Play text offset",L"playoff",&playOff,-100,100,2,4,0}, {L"Aero side buttons",L"btnaero",&btnAero,0,1,1,4,onNames}, {L"Title below cover",L"showtitle",&showTitle,0,1,1,4,onNames}, {L"Play details below cover",L"showplayed",&showPlayed,0,1,1,4,onNames}, {L"Cover list bottom margin",L"marginb",&marB,40,260,4,4,0}, {L"Cover list left margin",L"marginl",&marL,0,240,4,4,0}, {L"Cover list right margin",L"marginr",&marR,0,240,4,4,0}, {L"Mirror distance",L"mirrorgap",&mirGap,0,60,2,4,0}, {L"Performance overlay hotkey (RTSS)",L"osdkey",&osdKey,0,3,1,4,osdNames}, {L"Hint bar on main screen",L"mainhints",&mainHints,0,1,1,4,onNames},
     {L"Button top highlight",L"topline",&topLine,0,1,1,4,onNames}, {L"Play button glow",L"playglow",&playGlow,0,1,1,4,glowModes}, {L"Aero stat boxes",L"stataero",&statAero,0,1,1,4,onNames}, {L"HLTB time to show",L"hltbshow",&hltbShow,0,2,1,2,hltbShowNames}, {L"Stat boxes above Play",L"showtime",&showTime,0,1,1,4,onNames}, {L"Button highlight %",L"hialpha",&hiAlpha,0,100,5,4,0}, {L"Button shadow %",L"loalpha",&loAlpha,0,100,5,4,0}, {L"Sharp highlight edge",L"hisharp",&hiSharp,0,1,1,4,onNames}, {L"Genre below cover",L"showgenre",&showGenre,0,1,1,4,onNames}, {L"Left edge of logo and buttons",L"contentx",&contentX,16,200,4,4,0}, {L"Letter spacing under logo",L"linespace",&lineSpace,0,14,1,4,0}, {L"Capitals under logo",L"linecaps",&lineCaps,0,1,1,4,onNames}, {L"Age rating box",L"showage",&showAge,0,1,1,4,onNames}, {L"Age rating system",L"agemode",&ageMode,0,1,1,4,ageNames}, {L"Use custom offsets",L"shifton",&shiftOn,0,1,1,4,onNames}, {L"Logo X",L"logox",&logoDX,-60,800,4,4,0}, {L"Logo Y",L"logoy",&logoDY,-300,200,4,4,0},
     {L"Developer line X",L"subx",&subDX,-60,800,4,4,0}, {L"Developer line Y",L"suby",&subDY,-300,200,4,4,0}, {L"Stat boxes X",L"statx",&statDX,-60,800,4,4,0}, {L"Stat boxes Y",L"staty",&statDY,-300,200,4,4,0},
-    {L"HowLongToBeat times",L"hltb",&hltbOn,0,1,1,4,onNames}, {L"HowLongToBeat section",L"hltbcard",&hltbCard,0,1,1,4,hltbCardNames}, {L"Left section width %",L"detsplit",&detSplit,40,80,2,4,0}, {L"Card side margin (extra)",L"cardside",&cardSide,-40,300,4,4,0}, {L"Card bottom margin",L"cardbot",&cardBottom,0,100,2,4,0}, {L"Details layout",L"detstyle",&detStyle,0,1,1,4,detStyleNames}, {L"Details bar height",L"deth",&detH,160,520,15,4,0}, {L"Details bar colour",L"detcolor",&detColour,0,7,1,4,boxNames}, {L"Details bar opacity %",L"detalpha",&detAlpha,0,100,5,4,0}, {L"Line under logo",L"submode",&subMode,0,1,1,4,subNames}, {L"Title side margin",L"titlemx",&titleMX,-60,200,4,4,0}, {L"Title top margin",L"titlemy",&titleMY,-30,80,2,4,0}, {L"Title to details gap",L"titlegap",&titleGap,-10,60,2,4,0},
+    {L"HowLongToBeat times",L"hltb",&hltbOn,0,1,1,4,onNames}, {L"HowLongToBeat section",L"hltbcard",&hltbCard,0,1,1,4,hltbCardNames}, {L"Left section width %",L"detsplit",&detSplit,40,80,2,4,0}, {L"Card side margin (extra)",L"cardside",&cardSide,-40,300,4,4,0}, {L"Card bottom margin",L"cardbot",&cardBottom,0,100,2,4,0}, {L"Genre position",L"genrepos",&genreBelow,0,1,1,4,genreNames}, {L"Details layout",L"detstyle",&detStyle,0,1,1,4,detStyleNames}, {L"Details bar height",L"deth",&detH,160,520,15,4,0}, {L"Details bar colour",L"detcolor",&detColour,0,7,1,4,boxNames}, {L"Details bar opacity %",L"detalpha",&detAlpha,0,100,5,4,0}, {L"Line under logo",L"submode",&subMode,0,1,1,4,subNames}, {L"Title side margin",L"titlemx",&titleMX,-60,200,4,4,0}, {L"Title top margin",L"titlemy",&titleMY,-30,80,2,4,0}, {L"Title to details gap",L"titlegap",&titleGap,-10,60,2,4,0},
     {L"Play triangle size %",L"trisize",&triSize,50,200,5,4,0}, {L"Triangle to text",L"trigap",&triGap,0,60,2,4,0}, {L"Aero button brightness",L"aerotone",&aeroTone,-80,80,5,4,0}, {L"Aero follows left gradient",L"aeroleft",&aeroLeft,0,1,1,4,onNames},
     {L"Small button size",L"smsize",&smSize,36,120,3,4,0}, {L"Gap between small buttons",L"smgap",&smGap,0,60,2,4,0}, {L"Gap after Play button",L"playgap",&playGap,0,80,2,4,0}, {L"Small button icon size %",L"iconsm",&iconSize,50,170,5,4,0},
     {L"Small button colour",L"smcolor",&smColor,0,7,1,4,boxNames}, {L"Small button opacity %",L"smalpha",&smAlpha,0,100,5,4,0}, {L"Small button outline",L"smline",&smLine,0,1,1,4,onNames},
@@ -668,6 +671,7 @@ static int optCount() { int n = 0; for (auto& o : opts) n += o.tab == stab; retu
 struct Group { int tab; const wchar_t *name, *keys; };   // "#Text" is a section heading
 static const Group groups[] = {
     {0, L"Library", L"#Games @folder yplan hidemouse #Online keys sgdb:key igdb:id igdb:secret"},
+    {0, L"Menu and overlay", L"menutheme"},
     {0, L"Beta", L"gpurender"},   // BETA-GPU
     {0, L"Clock", L"clockyear clockright clockx clocky clockpad clocksep"},
     {0, L"In-game overlay", L"ultralight pausegame overlayplayer gpu osdkey"},
@@ -680,7 +684,7 @@ static const Group groups[] = {
     {2, L"Game info", L"#Logo logo logosize submode #Placement contentx shifton logox logoy subx suby statx staty #Line under logo linespace linecaps showage agemode #Under cover showtitle showplayed showgenre titlemx titlemy titlegap #Above buttons showtime hltbshow stataero stcolor stalpha"},
     {2, L"Buttons", L"#Play btnw btnh btnround playoff trisize trigap playgap #Small buttons smsize smgap iconsm smcolor smalpha smline #Selector bselcolor bthick btngap bglow playglow #Highlight topline hialpha loalpha hisharp #Aero playaero btnaero aerotone aeroleft"},
     {2, L"Hint bar", L"#Bar mainhints barstyle baralpha barheight bartone bargloss barline #Text hintedge hintpad iconsize hintsize hintbold hintcaps hintshadow #Show h0 h1 h2 h3 h4"},
-    {2, L"Details page", L"#Layout detstyle hltb hltbcard detsplit cardside cardbot #Bar deth detcolor detalpha cardaero cardtone cardgrad"},
+    {2, L"Details page", L"#Layout detstyle hltb hltbcard detsplit cardside cardbot genrepos #Bar deth detcolor detalpha cardaero cardtone cardgrad"},
     {2, L"Media player", L"playeraero cardx cardy playersize"},
     {3, L"Scrolling", L"scmode scms q0 c0"}, {3, L"Background", L"bgstyle bgms q1 c1"}, {3, L"Logo", L"lgstyle lgms q2 c2"}, {3, L"Menus", L"mnms q3 c3"},
     {3, L"Cover picture", L"imgms q6 c6"}, {3, L"To details", L"covd cdms c7 ldms c8 cardm cardms c11"}, {3, L"To home", L"covh chms c9 lhms c10 cardmh cardmsh c12"},
@@ -965,14 +969,17 @@ static void drawHltb(D2D1_RECT_F r, float show) {
         if (h->list.size() > 1) head += L"   (" + std::to_wstring(h->pick + 1) + L"/" + std::to_wstring(h->list.size()) + L")";
     }
     rt->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED);
-    if (!games[sel].f[11].empty()) {                       // genres first, HowLongToBeat under them
-        const float gh = std::max(24.f, std::min(48.f, textHeight(games[sel].f[11], 18, r.right - r.left)));
-        text(L"GENRES", 14, true, lighten(accent), {r.left, r.top, r.right, r.top + 22}, show);
-        rt->PushAxisAlignedClip({r.left, r.top + 22, r.right, r.top + 22 + gh}, D2D1_ANTIALIAS_MODE_ALIASED);
-        text(games[sel].f[11], 18, false, 0xdde1e6, {r.left, r.top + 22, r.right, r.top + 22 + 200}, show);
+    const wstring& genres_ = games[sel].f[11];
+    auto genreBlock = [&](float at) {                      // returns the height used
+        if (genres_.empty()) return 0.f;
+        const float gh = std::max(24.f, std::min(48.f, textHeight(genres_, 18, r.right - r.left)));
+        text(L"GENRES", 14, true, lighten(accent), {r.left, at, r.right, at + 22}, show);
+        rt->PushAxisAlignedClip({r.left, at + 22, r.right, at + 22 + gh}, D2D1_ANTIALIAS_MODE_ALIASED);
+        text(genres_, 18, false, 0xdde1e6, {r.left, at + 22, r.right, at + 222}, show);
         rt->PopAxisAlignedClip();
-        r.top += 22 + gh + 14;
-    }
+        return 22 + gh + 14;
+    };
+    if (!genreBelow) r.top += genreBlock(r.top);
     text(head, 14, true, lighten(accent), {r.left, r.top, r.left + 2000, r.top + 22}, show);
     if (!has) text(!h || h->busy || h->note.empty() ? L"Looking it up\u2026" : h->note, 18, false, 0xbbbbbb, {r.left, r.top + 34, r.right, r.bottom}, show);
     else {
@@ -1000,6 +1007,7 @@ static void drawHltb(D2D1_RECT_F r, float show) {
             text(std::to_wstring((int)(done * 100 + .5)) + L"% of " + hltbShowNames[hltbShow], 15, false, 0xbbbbbb, {r.left, r.top + 116, r.right, r.top + 140}, show);
         }
     }
+    if (genreBelow) genreBlock(r.top + (has && hltbValue(h->list[h->pick]) > 0 ? 154.f : has ? 112.f : 72.f));
     rt->PopAxisAlignedClip();
 }
 static float textHeight(const wstring& s, float size, float width) {
@@ -1102,7 +1110,7 @@ static void panelBg(float W, D2D1_RECT_F r) {
 }
 static const wchar_t* describe(const wchar_t* key) {
     static const std::map<wstring, const wchar_t*> d = {
-        {L"setbg", L"Background of Settings and the main menu."}, {L"settext", L"Size of the text on this screen."}, {L"setrow", L"Height of each setting row."},
+        {L"setbg", L"Background of Settings and the Classic menu."}, {L"menutheme", L"Look of the main menu and the in-game overlay."}, {L"settext", L"Size of the text on this screen."}, {L"setrow", L"Height of each setting row."},
         {L"setgap", L"Space between setting rows."}, {L"setsel", L"Colour of the highlighted setting."}, {L"menusel", L"Colour of the highlighted main menu item."},
         {L"ctlcolor", L"Fill colour of toggles and sliders."}, {L"font", L"Main font, from the fonts folder."}, {L"hidemouse", L"Hides the pointer while you use a controller."},
         {L"columns", L"How many covers fit across the screen."}, {L"spacing", L"Space between covers."}, {L"corner", L"Rounding of cover corners."},
@@ -1762,6 +1770,7 @@ static void drawShot(float W) {
     if (!shotBmp && !shot.empty()) rt->CreateBitmap(D2D1::SizeU(small ? 96 : 192, small ? 54 : 108), shot.data(), small ? 384 : 768, D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)), &shotBmp);
     if (shotBmp) rt->DrawBitmap(shotBmp, D2D1::RectF(0, 0, W, 1080));
 }
+#include "menuthemes.h"
 static void paint(RECT dirty) {
     RECT rc; GetClientRect(win, &rc);
     if (rt && onGpu != wantGpu()) { drop(shotBmp); freeArt(); }   // BETA-GPU
@@ -2070,7 +2079,12 @@ static void paint(RECT dirty) {
             if (state != SEARCH && state != FILTER) hintsRight(W, hs);
         }
     }
-    if (state == MENU || state == INGAME) {
+    if ((state == MENU || state == INGAME) && menuTheme) {
+        if (state == INGAME) drawShot(W); else drawBlur(W, {0, 0, W, 1080});
+        mediaLight = false; needScroll = false; fam = 0;
+        drawThemedMenu(W, b);
+        hintsRight(W, {{Btn::A, L"Select", -1}, {Btn::B, L"Back", -1}});
+    } else if (state == MENU || state == INGAME) {
         const float px = -(1 - page) * 520;
         if (state == INGAME) {
             drawShot(W);
@@ -2708,10 +2722,12 @@ static void nudge(int d) {
     const Opt& o = opts[curOpt()];
     if (o.v) { *o.v = std::max(o.lo, std::min(o.hi, *o.v + d)); adjust(0); }
 }
+static bool themeNav(int dx, int dy);
 static void nav(int dx, int dy) {
     if (state == SWITCH) { switchNav(dx, dy); return; }
     if (state == TASKS) { taskNav(dx, dy); return; }
     if (state == EMU) { const int n = (int)emus.size() + 4; item = (item + dy + n) % n; redraw(); return; }
+    if (themeNav(dx, dy)) return;
     if (picking) { const int n = (int)genres.size(); pickAt = (pickAt + dx + dy * 3 + n) % n; redraw(); return; }
     if ((state == MENU || state == INGAME) && dy) {
         const int nm = (int)menuItems().size();
@@ -2722,7 +2738,7 @@ static void nav(int dx, int dy) {
     if (state == SEARCH || state == FILTER) { finderNav(dx, dy); return; }
     if ((state == MENU || state == INGAME) && dx) {
         const int nm = (int)menuItems().size();
-        if (item < nm) { if (dx > 0) { item = mediaTitle.empty() ? nm + 1 : nm; mbtn = 2; } }
+        if (item < nm) { if (dx > 0 && !(state == INGAME && overlayPlayer == 2)) { item = mediaTitle.empty() ? nm + 1 : nm; mbtn = 2; } }
         else if (item == nm + 1 && mediaTitle.empty() && dx < 0 && volume(0) <= 0) item = 0;
         else if (item == nm + 1) volume(dx * .05f);
         else if (mbtn + dx < 0) item = 0; else mbtn = std::min(4, mbtn + dx);
@@ -3062,7 +3078,7 @@ static void poll() {
         titleT = lgMs ? std::min(1.f, titleT + dt / lgMs) : 1;
         if (whole && now - fullAt >= ((state == MENU || state == INGAME) && fade >= 1 ? 0u : 30u)) {
             float step = (float)std::min<ULONGLONG>(50, now - fullAt); fullAt = now;
-            const bool panelOnly = (state == MENU || state == INGAME) && fade >= 1 && page < 1;
+            const bool panelOnly = !menuTheme && (state == MENU || state == INGAME) && fade >= 1 && page < 1;
             fade = bgMs ? std::min(1.f, fade + step / bgMs) : 1; page = mnMs ? std::min(1.f, page + step / mnMs) : 1;
             if (panelOnly && page < 1) { RECT side{0, 0, (LONG)(540 * k), rc.bottom}; InvalidateRect(win, &side, FALSE); }
             else redraw();
