@@ -63,13 +63,14 @@ static void volumeBar(ID2D1SolidColorBrush* b, D2D1_RECT_F r, float rad, UINT32 
     if (volUpright) sayMid(pct, 18, v > .9f ? inkOn(level) : 0xf5f5f5, ix, r.top + 24);
     else sayMid(pct, 18, v > .92f ? inkOn(level) : 0xf5f5f5, r.right - 34, iy);
 }
+#include "customtheme.h"
 static void drawThemedMenu(float W, ID2D1SolidColorBrush* b) {
     const auto items = menuItems(); const int n = (int)items.size();
     const bool player = !(state == INGAME && overlayPlayer == 2), lib = state == MENU && libMenu;
     const wstring title = lib ? L"Library" : L"Menu";
     const UINT32 sel_ = pickColour(menuSel);
     const float in = 1 - (1 - page) * (1 - page), off = 1 - in;          // slide-in
-    menuBox.assign(n + 2, D2D1::RectF(0, 0, 0, 0));
+    menuBox.assign(n + 4, D2D1::RectF(0, 0, 0, 0));
     volUpright = menuTheme == 5;
     auto dim = [&](float a) { fill(b, {0, 0, W, 1080}, 0, 0, a * in); };
     auto media = [&](D2D1_RECT_F r, float rad, UINT32 back, float alpha) {
@@ -79,7 +80,8 @@ static void drawThemedMenu(float W, ID2D1SolidColorBrush* b) {
     auto vol = [&](D2D1_RECT_F r, float rad, UINT32 back, float alpha, UINT32 level) {
         menuBox[n + 1] = r; volumeBar(b, r, rad, back, alpha, level, item == n + 1);
     };
-    if (menuTheme == 1) {                                  // PS5: a row of round icons along the bottom
+    if (menuTheme == 7) drawCustomMenu(W, b, items, player, in);
+    else if (menuTheme == 1) {                             // PS5: a row of round icons along the bottom
         fade2({0, 300, W, 1080}, {0, 300}, {0, 1080}, 0, 0, 0, .93f * in);
         const float step = std::min(128.f, (W - 80) / n), y = 955 + off * 160;
         for (int i = 0; i < n; i++) {
@@ -191,7 +193,7 @@ static void drawThemedMenu(float W, ID2D1SolidColorBrush* b) {
 static bool themeNav(int dx, int dy) {
     if (!menuTheme || (state != MENU && state != INGAME)) return false;
     const int n = (int)menuItems().size();
-    if ((int)menuBox.size() != n + 2 || item >= (int)menuBox.size()) return true;      // not drawn yet
+    if ((int)menuBox.size() != n + 4 || item >= (int)menuBox.size()) return true;      // not drawn yet
     if (item == n && dx && mbtn + dx >= 0 && mbtn + dx <= 4) { mbtn += dx; redraw(); return true; }
     if (item == n + 1 && (volUpright ? dy : dx)) { volume((volUpright ? -dy : dx) * .05f); redraw(); return true; }
     const D2D1_RECT_F a = menuBox[item];

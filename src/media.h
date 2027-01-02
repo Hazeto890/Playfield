@@ -1,12 +1,13 @@
 // Now-playing info (same source as the Windows volume popup) and master volume.
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
+static bool volumeStale;                       // set after switching, so volume() re-reads the device
 static float volume(float delta) {
     // The endpoint is re-read every couple of seconds: headphones, HDMI or a game can change the
     // default device, and the old one then accepts changes nobody hears.
     static IAudioEndpointVolume* v; static ULONGLONG at;
     for (int attempt = 0; attempt < 2; attempt++) {
-        if (v && (attempt || GetTickCount64() - at > 2000)) drop(v);
+        if (v && (attempt || volumeStale || GetTickCount64() - at > 2000)) { drop(v); volumeStale = false; }
         if (!v) {
             IMMDeviceEnumerator* en = 0; IMMDevice* dev = 0;
             if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), 0, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&en)) &&
@@ -103,3 +104,56 @@ static void mediaCommand(const std::string& t) {
     if (h != INVALID_HANDLE_VALUE) { WriteFile(h, t.data(), (DWORD)t.size(), &n, 0); CloseHandle(h); }
 }
 static void mediaSeek(int seconds) { mediaCommand(std::to_string(seconds)); }
+
+// ---------------- audio output devices ----------------
+struct AudioOut { wstring id, name; };
+static std::vector<AudioOut> outputs;
+static int outputAt;
+static void listOutputs() {
+    static const PROPERTYKEY friendly = {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
+    outputs.clear(); outputAt = 0;
+    IMMDeviceEnumerator* en = 0; IMMDeviceCollection* all = 0; IMMDevice* def = 0; wstring current;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), 0, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&en))) return;
+    if (SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eMultimedia, &def))) {
+        LPWSTR id = 0; if (SUCCEEDED(def->GetId(&id))) { current = id; CoTaskMemFree(id); }
+    }
+    UINT n = 0;
+    if (SUCCEEDED(en->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &all))) all->GetCount(&n);
+    for (UINT i = 0; i < n; i++) {
+        IMMDevice* d = 0; IPropertyStore* props = 0; LPWSTR id = 0;
+        if (SUCCEEDED(all->Item(i, &d)) && SUCCEEDED(d->GetId(&id))) {
+            AudioOut o{id, L"Audio output"};
+            if (SUCCEEDED(d->OpenPropertyStore(STGM_READ, &props))) {
+                PROPVARIANT v; PropVariantInit(&v);
+                if (SUCCEEDED(props->GetValue(friendly, &v)) && v.vt == VT_LPWSTR) o.name = v.pwszVal;
+                PropVariantClear(&v);
+            }
+            if (o.id == current) outputAt = (int)outputs.size();
+            outputs.push_back(o);
+        }
+        if (id) CoTaskMemFree(id);
+        drop(props); drop(d);
+    }
+    drop(all); drop(def); drop(en);
+}
+// Windows has no public call for this; IPolicyConfig is what audio switchers use. Only the last method is needed.
+struct IPolicyConfig : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE a0() = 0; virtual HRESULT STDMETHODCALLTYPE a1() = 0; virtual HRESULT STDMETHODCALLTYPE a2() = 0;
+    virtual HRESULT STDMETHODCALLTYPE a3() = 0; virtual HRESULT STDMETHODCALLTYPE a4() = 0; virtual HRESULT STDMETHODCALLTYPE a5() = 0;
+    virtual HRESULT STDMETHODCALLTYPE a6() = 0; virtual HRESULT STDMETHODCALLTYPE a7() = 0; virtual HRESULT STDMETHODCALLTYPE a8() = 0;
+    virtual HRESULT STDMETHODCALLTYPE a9() = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetDefaultEndpoint(PCWSTR id, ERole role) = 0;
+};
+static void nextOutput() {
+    listOutputs();
+    if (outputs.size() < 2) return;
+    const AudioOut& to = outputs[(outputAt + 1) % outputs.size()];
+    static const GUID client = {0x870af99c, 0x171d, 0x4f9e, {0xaf, 0x0d, 0xe6, 0x3d, 0xf4, 0x0c, 0x2b, 0xc9}};
+    static const GUID iid = {0xf8679f50, 0x850a, 0x41cf, {0x9c, 0x72, 0x43, 0x0f, 0x29, 0x02, 0x90, 0xc8}};
+    IPolicyConfig* p = 0;
+    if (SUCCEEDED(CoCreateInstance(client, 0, CLSCTX_ALL, iid, (void**)&p))) {
+        for (int role = 0; role < 3; role++) p->SetDefaultEndpoint(to.id.c_str(), (ERole)role);
+        p->Release(); volumeStale = true;
+    }
+    listOutputs();
+}
